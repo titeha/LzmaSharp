@@ -137,6 +137,20 @@ public sealed class LzmaAloneIncrementalDecoder
         return SetTerminal(LzmaAloneDecodeResult.NotSupported);
       }
 
+      // SEC-016: размер словаря пришёл из данных, поэтому действует наш предел буфера кодека
+      // (RES-003, 1 ГиБ) — тот же, что уже применяется в 7z-маршрутах до входа в кодек. Оригинал
+      // LZMA SDK верхнего предела не имеет (LzmaDec.c LzmaProps_Decode клампит только снизу),
+      // поэтому это наше осознанное отклонение: библиотека открывает недоверенные архивы, и
+      // словарь 0x7FFFFFFF в заголовке на 29 байт не должен приводить к аллокации 2 ГиБ и
+      // OutOfMemoryException наружу из публичного API. Размер, который явно передаёт вызывающий
+      // в LzmaDecoder/Lzma2Decoder, этим пределом НЕ ограничивается — там выбор потребителя.
+      if (header.DictionarySize > Lzma.Core.SevenZip.SevenZipMemoryPolicy.MaxCodecBufferBytes)
+      {
+        bytesConsumed = inPos;
+        _totalBytesRead += bytesConsumed;
+        return SetTerminal(LzmaAloneDecodeResult.NotSupported);
+      }
+
       if (header.UncompressedSize > long.MaxValue)
       {
         bytesConsumed = inPos;

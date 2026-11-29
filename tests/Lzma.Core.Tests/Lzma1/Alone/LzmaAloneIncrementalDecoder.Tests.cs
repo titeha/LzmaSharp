@@ -103,6 +103,99 @@ public sealed class LzmaAloneIncrementalDecoderTests
     Assert.Equal(plain, dst);
   }
 
+  [Fact]
+  public void SEC016_RED_DataDrivenDictionaryOverCodecLimit_NotSupportedWithoutAllocating()
+  {
+    // SEC-016: размер словаря пришёл из заголовка (данные). Заголовок строим без энкодера,
+    // чтобы не аллоцировать словарь внутри самого теста (BuildLzmaAloneLiteralOnly аллоцирует
+    // LzmaEncoder -> словарь). uncompressedSize = 0: аллокация окна всё равно идёт на :147
+    // (defect-точка), до возврата Finished.
+    Assert.True(LzmaProperties.TryCreate(lc: 3, lp: 0, pb: 2, out var props));
+
+    var header = new LzmaAloneHeader(
+      properties: props,
+      dictionarySize: unchecked((int)0x7FFFFFFF),
+      uncompressedSize: 0UL);
+
+    Span<byte> headerBytes = stackalloc byte[LzmaAloneHeader.HeaderSize];
+    Assert.True(header.TryWrite(headerBytes, out _));
+
+    // несколько байтов payload — аллокации словаря не происходит (только в декодере)
+    var data = new byte[LzmaAloneHeader.HeaderSize + 5];
+    headerBytes.CopyTo(data);
+
+    var dec = new LzmaAloneIncrementalDecoder();
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    var res = dec.Decode(data, Span<byte>.Empty, out int consumed, out int written);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+
+    Assert.Equal(LzmaAloneDecodeResult.NotSupported, res);
+    // Потребляется только заголовок (13 байт) — payload в отказе не обрабатывается, как и в
+    // соседних проверках NotSupported в этом же методе.
+    Assert.Equal(LzmaAloneHeader.HeaderSize, consumed);
+    Assert.Equal(0, written);
+    // Предел кодека (1 ГиБ) не должен приводить к аллокации ~2 ГБ: дельта заметно меньше 1 МиБ.
+    Assert.True(
+      after - before < 1 * 1024 * 1024,
+      $"Аллокация при отказе слишком велика: {(after - before) / (1024.0 * 1024.0):F3} МиБ");
+  }
+
+  [Fact]
+  public void SEC016_DictionaryOneByteOverOneGiB_NotSupported()
+  {
+    // Граничный случай «ровно 1 ГиБ» — тяжёлый (аллоцирует 1 ГБ окно) и в постоянные тесты не
+    // идёт; проверяем (1 << 30) + 1 -> NotSupported. Дельта аллокации мала.
+    Assert.True(LzmaProperties.TryCreate(lc: 3, lp: 0, pb: 2, out var props));
+
+    const int dictionarySize = (1 << 30) + 1;
+
+    var header = new LzmaAloneHeader(
+      properties: props,
+      dictionarySize: dictionarySize,
+      uncompressedSize: 0UL);
+
+    Span<byte> headerBytes = stackalloc byte[LzmaAloneHeader.HeaderSize];
+    Assert.True(header.TryWrite(headerBytes, out _));
+
+    var data = new byte[LzmaAloneHeader.HeaderSize + 5];
+    headerBytes.CopyTo(data);
+
+    var dec = new LzmaAloneIncrementalDecoder();
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    var res = dec.Decode(data, Span<byte>.Empty, out int consumed, out int written);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+
+    Assert.Equal(LzmaAloneDecodeResult.NotSupported, res);
+    Assert.Equal(LzmaAloneHeader.HeaderSize, consumed);
+    Assert.Equal(0, written);
+    Assert.True(
+      after - before < 1 * 1024 * 1024,
+      $"Аллокация при отказе слишком велика: {(after - before) / (1024.0 * 1024.0):F3} МиБ");
+  }
+
+  [Fact]
+  public void SEC016_TinyDictionary16Bytes_RoundTripStillWorks()
+  {
+    // SEC-016: нижний кламп не вводим — маленькие словари (от 1 байта) должны круг замывать.
+    // Это защищает от случайного клампа вниз в будущем.
+    Assert.True(LzmaProperties.TryCreate(lc: 3, lp: 0, pb: 2, out var props));
+
+    byte[] plain = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    const int dictionarySize = 16;
+
+    byte[] encoded = LzmaAloneEncoder.Encode(plain, props, dictionarySize);
+
+    var dec = new LzmaAloneIncrementalDecoder();
+    byte[] dst = new byte[plain.Length];
+
+    var res = dec.Decode(encoded, dst, out int consumed, out int written);
+
+    Assert.Equal(LzmaAloneDecodeResult.Finished, res);
+    Assert.Equal(plain, dst);
+  }
+
   private static byte[] BuildLzmaAloneLiteralOnly(Lzma.Core.Lzma1.LzmaProperties props, int dictionarySize, byte[] plain)
   {
     var header = new LzmaAloneHeader(
