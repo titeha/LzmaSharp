@@ -2093,6 +2093,42 @@ public class SevenZipFolderDecoderTests
     return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
   }
 
+  // OVERLOAD for MINOR-2: lets the caller set the producer's packed length and its declared output
+  // size. folderUnpackSizes[2] is the LZMA2 producer's own out-stream, so producerDeclaredSize
+  // becomes expectedSize in the bounded call. Only those two values differ from the single-parameter
+  // helper; the producer slice stays at offset 6 because the first three pack sizes stay 3, 2, 1.
+  private static SevenZipStreamsInfo CreateBcj2FolderWithLzma2Producer(
+      byte propertiesByte, byte[] producerPacked, int producerDeclaredSize)
+  {
+    var folder = new SevenZipFolder(
+      Coders:
+      [
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyB
+        new SevenZipCoderInfo([0x1B], [], 4, 1), // BCJ2
+        new SevenZipCoderInfo([0x21], [propertiesByte], 1, 1), // producer slot0 (LZMA2)
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyC
+      ],
+      BindPairs:
+      [
+        new SevenZipBindPair(InIndex: 1, OutIndex: 2), // BCJ2 slot0 <- producer.out2
+        new SevenZipBindPair(InIndex: 3, OutIndex: 3), // BCJ2 slot2 <- CopyC.out3
+        new SevenZipBindPair(InIndex: 4, OutIndex: 0), // BCJ2 slot3 <- CopyB.out0
+      ],
+      PackedStreamIndices: [6UL, 2UL, 0UL, 5UL],
+      NumInStreams: 7,
+      NumOutStreams: 4);
+
+    var packInfo = new SevenZipPackInfo(packPos: 0, packSizes: [3UL, 2UL, 1UL, (ulong)producerPacked.Length]);
+    var unpackInfo = new SevenZipUnpackInfo(
+      folders: [folder],
+      folderUnpackSizes:
+      [
+        [1UL, 123UL, (ulong)producerDeclaredSize, 3UL]
+      ]);
+
+    return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
+  }
+
   // RED №4 (продюсер LZMA2 внутри BCJ2). packed-регион 10 байт, producer-срез лежит по смещению 6,
   // поэтому packed[6] = 0x03 (валидный заголовок ломается на парсинге, без аллокации словаря).
   [Fact]
@@ -2160,17 +2196,15 @@ public class SevenZipFolderDecoderTests
       $"дельта аллокаций {delta} байт — ожидается меньше 1 МиБ после правки (предел = {declaredUnpack})");
   }
 
-  // §5.2 (крайний случай, регрессионный предохранитель): заявленный размер 0, а поток содержит
-  // реальные данные. Без явной ветки NeedMoreOutput пустой decoded совпал бы по длине с нулевым
-  // заявленным размером, и folder был бы принят как корректный. До правки тест тоже зелёный
-  // (декодирование доходит до сверки длины 512 != 0 → InvalidData), поэтому это НЕ RED, а
-  // предохранитель: после правки отказ приходит от NeedMoreOutput, до правки — от сверки длины.
+  // MINOR-1: declared size 0 while the stream legitimately decodes to 512 bytes. The payload is
+  // all zeros, so the packed tail is all zeros and the zero-tail allowance
+  // (SevenZipFolderDecoder.cs:1070-1081) would accept the folder: only the NeedMoreOutput branch
+  // (SevenZipFolderDecoder.cs:1055) rejects it. Verified by the team lead: with that branch removed
+  // this test fails with Actual: Ok, so the assertion is load-bearing.
   [Fact]
   public void SEC012A_DeclaredZero_Lzma2HasRealData_ReturnsInvalidData()
   {
-    byte[] plain = new byte[512];
-    for (int i = 0; i < plain.Length; i++)
-      plain[i] = (byte)(i + 1);
+    byte[] plain = new byte[512]; // all zeros -> packed tail is all zeros
 
     byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
 
@@ -2187,9 +2221,9 @@ public class SevenZipFolderDecoderTests
   // предел ровно равен выводу → Finished и полный выход (граница не откусывает последний байт);
   // предел 0 на потоке из одного маркера конца → Finished и пустой выход.
   [Fact]
-  public void SEC012A_Bounded_UnderDeclared_ReturnsNeedMoreOutputWithoutAllocating()
+  public void SEC012A_Bounded_UnderDeclared_ReturnsNeedMoreOutputWithEmptyOutput()
   {
-    byte[] plain = new byte[100_000]; // фактический выход = 100000 байт
+    byte[] plain = new byte[100_000]; // actual output = 100000 bytes
     for (int i = 0; i < plain.Length; i++)
       plain[i] = (byte)(i * 7 + 3);
     byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
@@ -2199,8 +2233,9 @@ public class SevenZipFolderDecoderTests
 
     Assert.Equal(Lzma2DecodeResult.NeedMoreOutput, result);
     Assert.Empty(output);
-    // bytesConsumed — потреблённый префикс ввода до отказа (заголовок чанка + часть payload,
-    // уложенная в предел); он ограничен длиной ввода и не материализует выход.
+    // The first chunk header (and part of the payload) must be consumed before the limit refusal;
+    // bytesConsumed is bounded by [0, packed.Length] and does not measure any allocation.
+    Assert.True(bytesConsumed > 0, "the first chunk header must have been consumed before refusal");
     Assert.InRange(bytesConsumed, 0, packed.Length);
   }
 
@@ -2233,5 +2268,32 @@ public class SevenZipFolderDecoderTests
 
     Assert.Equal(Lzma2DecodeResult.Finished, result);
     Assert.Empty(output);
+  }
+
+  // §5.4 (MINOR-2): the BCJ2 producer limit path (SevenZipFolderDecoder.cs:1697-1710) has no test
+  // for the NeedMoreOutput -> InvalidData mapping. Both producer sizes below are rejected by that
+  // branch; with an all-zero payload the producer zero-tail allowance (:1718-1726) would otherwise
+  // accept the folder. The existing RES-003 BCJ2 test (above) is left untouched and stays green.
+  [Fact]
+  public void SEC012B_Bcj2Lzma2Producer_BoundedLimit_ReturnsInvalidData()
+  {
+    // Two sub-cases in one test, both via the producer route (TryDecodeBcj2InputStreamsToArrays).
+    foreach (int producerDeclaredSize in new[] { 16, 0 })
+    {
+      byte[] plain = new byte[4096]; // zeros -> cheap copy chunks
+      byte[] producer = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte props);
+
+      SevenZipStreamsInfo si =
+          CreateBcj2FolderWithLzma2Producer(props, producer, producerDeclaredSize);
+
+      byte[] packed = new byte[6 + producer.Length];
+      producer.CopyTo(packed.AsSpan(6)); // first three pack streams stay garbage
+
+      SevenZipFolderDecodeResult result = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
+          si, packed, 0, out byte[][] decodedInputStreams);
+
+      Assert.Equal(SevenZipFolderDecodeResult.InvalidData, result);
+      Assert.Empty(decodedInputStreams);
+    }
   }
 }
