@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
@@ -279,6 +280,75 @@ public sealed class ZipStreamExtractorTests
     {
       if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
     }
+  }
+
+  // C7: the member declares 16 bytes but really expands to ~1 MiB. The decoder must be interrupted
+  // before any excess is written: the maximum reported BytesProcessed must stay <= 16 (in practice 0,
+  // because the first deflate chunk already exceeds the allowance and TryWrite is all-or-nothing).
+  // RED before the fix: the result is also InvalidData, but the maximum reported size is ~1 MiB.
+  // The RED is carried by the progress reports, not by the result code (rollback hides the file length).
+  [Fact]
+  public void C7_RED_Deflate_ActualOverDeclared_MaxProgressBounded()
+  {
+    byte[] payload = new byte[1 << 20]; // ~1 MiB of zeros -> deflate compresses it to a few KiB
+
+    ZipWriter.Build([new ZipWriterEntry("big.txt", payload)], out byte[] archive);
+    PatchDeclaredUncompressedSize(archive, 16); // lower the declared size in the central directory
+
+    var reports = new List<SevenZipProgress>();
+    var progress = new SyncProgress(reports.Add);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest, progress: progress);
+
+      Assert.Equal(ZipExtractResult.InvalidData, result);
+      long maxReported = reports.Count == 0 ? 0L : reports.Max(r => r.BytesProcessed);
+      Assert.True(maxReported <= 16, $"maximum reported BytesProcessed {maxReported} exceeds the declared 16");
+    }
+    finally
+    {
+      if (Directory.Exists(dest))
+        Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // C7: a legitimate member whose actual output exactly equals the declared size must not be refused
+  // (the all-or-nothing boundary is inclusive), so extraction returns Ok. Explicit boundary check.
+  [Fact]
+  public void C7_Boundary_ActualExactlyDeclared_Ok()
+  {
+    byte[] payload = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("boundary line ", 100)));
+
+    ZipWriter.Build([new ZipWriterEntry("exact.txt", payload)], out byte[] archive);
+
+    ExtractAndAssert(archive, dest =>
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(dest, "exact.txt"))));
+  }
+
+  // C7: lowers the declared uncompressed size (4 bytes LE) in the first central-directory record
+  // (offset +24 from the 0x02014b50 signature). The deflate output is budgeted against this field,
+  // so lowering it triggers the write refusal. The signature is located by scanning; the local
+  // header is left untouched (WriteEntry reads only name/extra lengths from it).
+  private static void PatchDeclaredUncompressedSize(byte[] archive, int declaredUncompressed)
+  {
+    int sig = FindCentralDirectorySignature(archive);
+    Assert.True(sig >= 0, "central directory signature 0x02014b50 not found");
+    BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(sig + 24, 4), (uint)declaredUncompressed);
+  }
+
+  private static int FindCentralDirectorySignature(byte[] data)
+  {
+    Span<byte> sig = stackalloc byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(sig, 0x02014b50);
+    for (int i = 0; i + sig.Length <= data.Length; i++)
+      if (data.AsSpan(i, sig.Length).SequenceEqual(sig))
+        return i;
+    return -1;
   }
 
   // Синхронный IProgress (не System.Progress) — чтобы отчёты пришли до проверок в тесте.
