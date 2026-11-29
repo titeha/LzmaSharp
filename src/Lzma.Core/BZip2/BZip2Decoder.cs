@@ -110,10 +110,43 @@ public static class BZip2Decoder
 
   private sealed class NotSupportedBZip2Exception : Exception;
 
-  // SEC-012b: фактический вывод превынил предел, переданный вызывающим. Исключение — способ
+  // SEC-012b: фактический вывод превысил предел, переданный вызывающим. Исключение — способ
   // немедленно прервать декодирование из глубины побитовых readers'ов, где вызывается Emit;
   // перехватывается в DecodeBounded и переводится в InvalidData. Тип приватный, наружу не уходит.
+  // SEC-012c: OutputLimitExceededException, NotSupportedBZip2Exception и InvalidBZip2Exception
+  // независимы (все напрямую наследуют Exception), поэтому порядок catch в DecodeBounded важен
+  // только для читаемости — его перестановка ничего не меняет.
   private sealed class OutputLimitExceededException : Exception;
+
+  // SEC-012c: стартовая ёмкость выходного буфера BZip2 — эвристика «четыре длины входа, но не
+  // меньше размера блока», ограниченная пределом вывода. Выделена в чистый метод, чтобы
+  // арифметику можно было проверить тестом без аллокации сотен мегабайт.
+  // Если эвристика превышает int.MaxValue, возвращаем размер блока, а не усекаем значение:
+  // усечение давало отрицательную длину (исключение из new byte[]) или ноль (пустой буфер, из-за
+  // которого Emit бросал приватное исключение предела наружу из публичного Decode). Рост буфера
+  // обеспечивает существующее удвоение в Emit. Новых констант не вводится.
+  internal static int ComputeStartCapacity(int inputLength, int maxBlock, long maxOutputBytes)
+  {
+    if (inputLength < 0)
+      inputLength = 0;
+
+    if (maxOutputBytes < 0)
+      maxOutputBytes = 0;
+
+    long capacity = Math.Max(maxBlock, (long)inputLength * 4);
+
+    if (capacity > maxOutputBytes)
+      capacity = maxOutputBytes;
+
+    // Эвристика не помещается в int — начинаем с размера блока и растём удвоением.
+    if (capacity > int.MaxValue)
+      capacity = maxBlock;
+
+    if (capacity < 0)
+      capacity = 0;
+
+    return (int)capacity;
+  }
 
   private sealed class Worker
   {
@@ -195,13 +228,9 @@ public static class BZip2Decoder
 
       // Стартовая ёмкость выхода: оценка по размеру входа (bzip2-сжатие текста ~3-9×), но не меньше
       // размера блока — и не больше предела вывода (SEC-012b), иначе «бомба» платила бы памятью
-      // ещё до первого удвоения.
-      long startCapacity = Math.Max(maxBlock, (long)_input.Length * 4);
-
-      if (startCapacity > _maxOutputBytes)
-        startCapacity = _maxOutputBytes;
-
-      _out = new byte[(int)startCapacity];
+      // ещё до первого удвоения. SEC-012c: вычисление вынесено в ComputeStartCapacity, чтобы
+      // усечение long → int не могло дать отрицательную или нулевую длину на больших входах.
+      _out = new byte[ComputeStartCapacity(_input.Length, maxBlock, _maxOutputBytes)];
       _outLen = 0;
 
       while (true)

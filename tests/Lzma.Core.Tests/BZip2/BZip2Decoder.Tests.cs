@@ -79,6 +79,56 @@ public sealed class BZip2DecoderTests
     Assert.True(result is BZip2DecodeResult.Ok or BZip2DecodeResult.InvalidData or BZip2DecodeResult.NotSupported);
   }
 
+  // SEC-012c: pure-arithmetic regression pins for the long→int narrowing of the BZip2 start
+  // capacity. No buffer is allocated, so a length of int.MaxValue costs nothing.
+
+  [Theory]
+  [InlineData(600 << 20, 900_000, long.MaxValue, 900_000)]
+  [InlineData(1 << 30, 900_000, long.MaxValue, 900_000)]
+  [InlineData(1 << 29, 900_000, long.MaxValue, 900_000)]
+  [InlineData(int.MaxValue, 900_000, long.MaxValue, 900_000)]
+  public void ComputeStartCapacity_HeuristicExceedsIntMaxInt_ReturnsMaxBlock(
+      int inputLength, int maxBlock, long maxOutputBytes, int expected)
+  {
+    // The heuristic (4× input) exceeds int.MaxValue for every row above. The fix must fall back
+    // to maxBlock, not clamp to int.MaxValue (which would allocate up to 2 GiB for a 1 GiB input).
+    Assert.Equal(expected, BZip2Decoder.ComputeStartCapacity(inputLength, maxBlock, maxOutputBytes));
+  }
+
+  [Theory]
+  [InlineData(1_000, 900_000, long.MaxValue, 900_000)]
+  [InlineData(1_000_000, 100_000, long.MaxValue, 4_000_000)]
+  [InlineData(1_000_000, 100_000, 16L, 16)]
+  [InlineData(1_000_000, 100_000, 0L, 0)]
+  public void ComputeStartCapacity_NormalArithmetic_NoClampingNeeded(
+      int inputLength, int maxBlock, long maxOutputBytes, int expected)
+  {
+    Assert.Equal(expected, BZip2Decoder.ComputeStartCapacity(inputLength, maxBlock, maxOutputBytes));
+  }
+
+  [Theory]
+  [InlineData(1_000, 900_000, -1L, 0)]
+  [InlineData(-1, 900_000, long.MaxValue, 900_000)]
+  public void ComputeStartCapacity_DefensiveNormalisation(
+      int inputLength, int maxBlock, long maxOutputBytes, int expected)
+  {
+    Assert.Equal(expected, BZip2Decoder.ComputeStartCapacity(inputLength, maxBlock, maxOutputBytes));
+  }
+
+  [Fact]
+  public void ComputeStartCapacity_ResultAlwaysWithinIntRange()
+  {
+    int[] lengths = [0, 1, 1_000, 1 << 20, 1 << 28, (1 << 29) - 1, 1 << 29, 600 << 20, 1 << 30, int.MaxValue];
+    long[] limits = [0, 16, 1L << 30, long.MaxValue];
+
+    foreach (int length in lengths)
+      foreach (long limit in limits)
+      {
+        int result = BZip2Decoder.ComputeStartCapacity(length, 900_000, limit);
+        Assert.True(result >= 0 && result <= int.MaxValue);
+      }
+  }
+
   private static void AssertRoundTrip(byte[] original, int blockSize100k = 9)
   {
     byte[] compressed = SharpZipLibCompress(original, blockSize100k);
