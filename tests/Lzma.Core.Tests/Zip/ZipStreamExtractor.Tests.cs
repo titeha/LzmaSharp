@@ -317,6 +317,41 @@ public sealed class ZipStreamExtractorTests
     }
   }
 
+  // C7b (review m1): the budget must be CUMULATIVE. Declared 70000 with a 1 MiB member: the first
+  // 64 KiB chunk fits and is accepted, the second does not fit and is refused, so the maximum
+  // reported progress is exactly 65536 — not 0 (per-chunk refusal of everything) and not 1048576
+  // (no budget). A wiring mistake that gave every chunk a fresh allowance would report more.
+  [Fact]
+  public void C7B_Deflate_BudgetIsCumulative_FirstChunkAcceptedThenRefused()
+  {
+    byte[] payload = new byte[1 << 20]; // ~1 MiB of zeros -> deflate compresses it to a few KiB
+
+    ZipWriter.Build([new ZipWriterEntry("big.txt", payload)], out byte[] archive);
+    PatchDeclaredUncompressedSize(archive, 70000); // lower the declared size in the central directory
+
+    var reports = new List<SevenZipProgress>();
+    var progress = new SyncProgress(reports.Add);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest, progress: progress);
+
+      Assert.Equal(ZipExtractResult.InvalidData, result);
+      Assert.Single(reports); // exactly one report: the first 64 KiB chunk accepted, then refused
+      long maxReported = reports.Count == 0 ? 0L : reports.Max(r => r.BytesProcessed);
+      Assert.Equal(65536L, maxReported);
+    }
+    finally
+    {
+      if (Directory.Exists(dest))
+        Directory.Delete(dest, recursive: true);
+    }
+  }
+
   // C7: a legitimate member whose actual output exactly equals the declared size must not be refused
   // (the all-or-nothing boundary is inclusive), so extraction returns Ok. Explicit boundary check.
   [Fact]

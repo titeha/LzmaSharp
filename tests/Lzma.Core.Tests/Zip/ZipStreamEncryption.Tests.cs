@@ -83,10 +83,12 @@ public sealed class ZipStreamEncryptionTests
   // the budget.
   // OBSERVABILITY LIMIT (verified by the executor and by the team lead): before the fix this path
   // reported progress only on success, so on the size-mismatch failure it reported nothing and this
-  // assertion passed pre-fix as well. It is therefore a post-fix guard, not a pre-fix RED. It IS
-  // load-bearing for the budget: the team lead temporarily set the encrypted budget to long.MaxValue
-  // and this test FAILED. A revert to an unwrapped write is additionally a compile error because the
-  // Crc32WriteStream constructor now requires a budget.
+  // assertion passed pre-fix as well. It is therefore a post-fix guard, not a pre-fix RED by itself.
+  // The pair of tests here and in C7_EncryptedDeflate_ProgressNotDoubleCounted now covers two things:
+  // "the write path goes through the budgeted wrapper at all" (the report-count assertion
+  // reports.Count >= 2, genuinely RED) and "the budget value is live" (this maxReported <= 16
+  // assertion, which fails if the budget is neutered). Note: a revert to an unwrapped write is NOT a
+  // compile error — the pre-fix branch simply never constructs the wrapper, so it compiles unchanged.
   [Fact]
   public void C7_RED_EncryptedDeflate_ActualOverDeclared_MaxProgressBounded()
   {
@@ -153,6 +155,12 @@ public sealed class ZipStreamEncryptionTests
       Assert.Equal(payload, File.ReadAllBytes(Path.Combine(dest, "secret.txt")));
       long finalReported = reports.Count == 0 ? 0L : reports[^1].BytesProcessed;
       Assert.Equal(payload.LongLength, finalReported);
+
+      // C7b (review M1): the write path must go through the budgeted wrapper. The wrapper reports
+      // per 64 KiB output chunk, so a legit 208000-byte member yields 4 reports; the pre-fix branch
+      // reported exactly once (after the whole member decoded). This discriminates a revert of the
+      // encrypted deflate branch, which the maxReported<=16 assertion does not.
+      Assert.True(reports.Count >= 2, $"reports={reports.Count} (pre-fix code reported only once)");
     }
     finally { if (Directory.Exists(dest)) Directory.Delete(dest, true); }
   }

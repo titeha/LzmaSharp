@@ -253,7 +253,7 @@ public static class ZipStreamExtractor
     // Потоковый ВХОД: читаем ровно CompressedSize байт прямо из архива (позиция уже на начале данных),
     // выход пишем через окно. Ни сжатые, ни распакованные данные целиком в памяти не держим → член
     // произвольного размера (кроме зашифрованного WinZip-AES — там предел 2 ГиБ, см. :146).
-    // C7: поэлементный предел — фактический вывод не может превысить заяченный размер элемента.
+    // C7: поэлементный предел — фактический вывод не может превысить заявленный размер элемента.
     var budget = new ExtractionBudget(entry.UncompressedSize, 1);
     var crcStream = new Crc32WriteStream(file, progress, total, processed, budget);
     DeflateDecodeResult result;
@@ -268,7 +268,7 @@ public static class ZipStreamExtractor
     }
     catch (OutputLimitExceededException)
     {
-      // C7: вывод превысил заяченный размер — отказ, декодер прерван, лишнее на диск не попало.
+      // C7: вывод превысил заявленный размер — отказ, декодер прерван, лишнее на диск не попало.
       return ZipExtractResult.InvalidData;
     }
 
@@ -278,7 +278,7 @@ public static class ZipStreamExtractor
     return crcStream.CurrentCrc == entry.Crc ? ZipExtractResult.Ok : ZipExtractResult.InvalidData;
   }
 
-  // C7: фактический вывод элемента превысил заяченный размер. Исключение прерывает
+  // C7: фактический вывод элемента превысил заявленный размер. Исключение прерывает
   // DeflateDecoder.Decode изнутри write-колбэка (иначе декодер продолжал бы жечь CPU после отказа)
   // и перехватывается в InflateToFile/WriteEncryptedEntry с переводом в InvalidData.
   // Тип приватный, наружу из публичного API не уходит.
@@ -301,8 +301,8 @@ public static class ZipStreamExtractor
 
     public override void Write(byte[] buffer, int offset, int count)
     {
-      // C7: учёт «всё или ничего» ДО записи: чанк, превышающий остаток заяченного размера,
-      // отклоняется целиком, поэтому на диск не попадает больше заяченного.
+      // C7: учёт «всё или ничего» ДО записи: чанк, превышающий остаток заявленного размера,
+      // отклоняется целиком, поэтому на диск не попадает больше заявленного.
       if (!budget.TryWrite(count))
         throw new OutputLimitExceededException();
 
