@@ -5,6 +5,14 @@ using Lzma.Core.Checksums;
 namespace Lzma.Core.SevenZip;
 
 /// <summary>
+/// C8: выход folder'а превысил суммарный заявленный размер сегментов, и вызывающий включил
+/// ранний останов. Исключение прерывает декодер изнутри write-колбэка, иначе он дорабатывал бы
+/// весь packed-поток после отказа (затраты CPU). Перехватывается в SevenZipArchiveDecoder и
+/// переводится в InvalidData. Тип internal, из публичного API не уходит.
+/// </summary>
+internal sealed class SubstreamRoutingOverflowException : Exception;
+
+/// <summary>
 /// Потоковый маршрутизатор: распределяет непрерывный поток декодированных байт одного folder-а
 /// по его substream-файлам в заданном порядке, считая CRC32 каждого на лету, и пишет в целевые
 /// потоки (обычно <see cref="FileStream"/>). Позволяет потоковому извлечению не буферизировать
@@ -30,6 +38,7 @@ internal sealed class SubstreamRoutingWriter : Stream
   private int _index;
   private long _remaining;
   private uint _crcState;
+  private readonly bool _abortOnOverflow;
 
   /// <summary>Обнаружено несовпадение CRC хотя бы одного заполненного сегмента.</summary>
   public bool CrcMismatch { get; private set; }
@@ -37,11 +46,12 @@ internal sealed class SubstreamRoutingWriter : Stream
   /// <summary>Пришло больше байт, чем суммарный размер всех сегментов.</summary>
   public bool SizeOverflow { get; private set; }
 
-  public SubstreamRoutingWriter(Segment[] segments)
+  public SubstreamRoutingWriter(Segment[] segments, bool abortOnOverflow = false)
   {
     ArgumentNullException.ThrowIfNull(segments);
 
     _segments = segments;
+    _abortOnOverflow = abortOnOverflow;
     _index = 0;
     _crcState = Crc32.InitialState;
     _remaining = segments.Length > 0 ? segments[0].Length : 0;
@@ -71,6 +81,14 @@ internal sealed class SubstreamRoutingWriter : Stream
       if (_index >= _segments.Length)
       {
         SizeOverflow = true; // лишние байты — писать больше некуда
+
+        // C8: в строгом режиме прерываем декодер, а не возвращаемся молча. Флаг остаётся
+        // выставленным, поэтому вызывающий, который проверяет SizeOverflow после декодирования,
+        // видит ту же картину. Режим по умолчанию прежний — существующие потребители и тесты
+        // не меняются.
+        if (_abortOnOverflow)
+          throw new SubstreamRoutingOverflowException();
+
         return;
       }
 

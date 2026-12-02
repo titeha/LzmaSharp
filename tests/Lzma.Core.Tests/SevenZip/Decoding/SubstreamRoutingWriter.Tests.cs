@@ -99,6 +99,91 @@ public sealed class SubstreamRoutingWriterTests
     writer.Write(a, 0, a.Length);
 
     Assert.True(writer.IsComplete);
-    Assert.False(writer.CrcMismatch); // CRC не задан — не сверяем
+    Assert.False(writer.CrcMismatch); // CRC not set — not checked
+  }
+
+  // C8: strict mode (abortOnOverflow: true) must abort the caller on overflow instead of
+  // returning silently. Legacy behaviour (default ctor) is pinned by C8_LegacyMode_Overflow_DoesNotThrow.
+  [Fact]
+  public void C8_StrictMode_Overflow_ThrowsAndSetsFlag()
+  {
+    byte[] a = [1, 2, 3];      // N bytes for one segment
+    byte[] extra = [9, 9];     // M excess bytes
+
+    using var sa = new MemoryStream();
+    var writer = new SubstreamRoutingWriter([Seg(sa, a)], abortOnOverflow: true);
+
+    SubstreamRoutingOverflowException? caught = null;
+    try
+    {
+      writer.Write([.. a, .. extra], 0, a.Length + extra.Length);
+    }
+    catch (SubstreamRoutingOverflowException ex)
+    {
+      caught = ex;
+    }
+
+    Assert.NotNull(caught);              // decoder abort fired from the write callback
+    Assert.True(writer.SizeOverflow);    // flag stays set even after the throw
+    Assert.Equal(a, sa.ToArray());       // target received exactly N bytes
+  }
+
+  [Fact]
+  public void C8_LegacyMode_Overflow_DoesNotThrow()
+  {
+    byte[] a = [1, 2, 3];
+    byte[] extra = [9, 9];
+
+    using var sa = new MemoryStream();
+    var writer = new SubstreamRoutingWriter([Seg(sa, a)]); // default ctor -> legacy behaviour
+
+    writer.Write([.. a, .. extra], 0, a.Length + extra.Length); // must not throw
+
+    Assert.True(writer.SizeOverflow);
+    Assert.False(writer.CrcMismatch);
+    Assert.Equal(a, sa.ToArray()); // exactly N bytes written, excess discarded
+  }
+
+  [Fact]
+  public void C8_StrictMode_ExactFill_DoesNotThrow()
+  {
+    byte[] a = [1, 2, 3];
+
+    using var sa = new MemoryStream();
+    var writer = new SubstreamRoutingWriter([Seg(sa, a)], abortOnOverflow: true);
+
+    writer.Write(a, 0, a.Length); // exact fit
+
+    Assert.True(writer.IsComplete);
+    Assert.False(writer.SizeOverflow);
+    Assert.False(writer.CrcMismatch);
+    Assert.Equal(a, sa.ToArray());
+  }
+
+  [Fact]
+  public void C8_StrictMode_MultipleSegments_OverflowAfterLast()
+  {
+    byte[] a = [1, 2, 3];
+    byte[] b = [4, 5];
+
+    using var sa = new MemoryStream();
+    using var sb = new MemoryStream();
+    var writer = new SubstreamRoutingWriter([Seg(sa, a), Seg(sb, b)], abortOnOverflow: true);
+
+    SubstreamRoutingOverflowException? caught = null;
+    try
+    {
+      // fill both segments exactly, then one more byte -> abort at the segment-list end
+      writer.Write([.. a, .. b, 7], 0, a.Length + b.Length + 1);
+    }
+    catch (SubstreamRoutingOverflowException ex)
+    {
+      caught = ex;
+    }
+
+    Assert.NotNull(caught);
+    Assert.True(writer.SizeOverflow);
+    Assert.Equal(a, sa.ToArray());
+    Assert.Equal(b, sb.ToArray());
   }
 }

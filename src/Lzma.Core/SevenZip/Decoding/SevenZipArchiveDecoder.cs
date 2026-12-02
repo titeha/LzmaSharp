@@ -1232,7 +1232,9 @@ public static partial class SevenZipArchiveDecoder
             if (folderFirstName is not null)
               currentFile?.Report(folderFirstName);
 
-            var routing = new SubstreamRoutingWriter([.. segments]);
+            // C8: ранний останов — при переполнении раскладки декодер прерывается, а не
+            // дорабатывает весь packed-поток. Код результата прежний (InvalidData).
+            var routing = new SubstreamRoutingWriter([.. segments], abortOnOverflow: true);
 
             // within-folder прогресс → глобальный (как в DecodeToArray).
             long processedBefore = processedUnpackedBytes;
@@ -1240,7 +1242,19 @@ public static partial class SevenZipArchiveDecoder
                 : new DelegateProgress<LzmaProgress>(lp => progress.Report(new SevenZipProgress(
                     Math.Min(processedBefore + lp.BytesWritten, totalUnpackedBytes), totalUnpackedBytes)));
 
-            (SevenZipFolderDecodeResult fr, long written) = decodeFolder(folder, routing, folderProgress, token);
+            (SevenZipFolderDecodeResult fr, long written) frWritten;
+            try
+            {
+              frWritten = decodeFolder(folder, routing, folderProgress, token);
+            }
+            catch (SubstreamRoutingOverflowException)
+            {
+              // C8: выход превысил заявленные размеры сегментов — повреждённый или враждебный
+              // архив. Отказ тот же, что и при проверке SizeOverflow ниже, но без лишней работы.
+              return SevenZipArchiveDecodeResult.InvalidData;
+            }
+
+            (SevenZipFolderDecodeResult fr, long written) = frWritten;
 
             if (fr == SevenZipFolderDecodeResult.InvalidData)
               return SevenZipArchiveDecodeResult.InvalidData;
