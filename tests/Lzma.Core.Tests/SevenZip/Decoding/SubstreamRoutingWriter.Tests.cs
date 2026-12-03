@@ -99,7 +99,7 @@ public sealed class SubstreamRoutingWriterTests
     writer.Write(a, 0, a.Length);
 
     Assert.True(writer.IsComplete);
-    Assert.False(writer.CrcMismatch); // CRC not set — not checked
+    Assert.False(writer.CrcMismatch); // CRC не задан — не сверяем
   }
 
   // C8: strict mode (abortOnOverflow: true) must abort the caller on overflow instead of

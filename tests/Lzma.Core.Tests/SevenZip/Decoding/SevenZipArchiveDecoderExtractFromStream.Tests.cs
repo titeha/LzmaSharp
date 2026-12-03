@@ -161,16 +161,16 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
   // writer and the abort must interrupt the decoder.
   // Observable channel: the NUMBER of progress reports (measured 2 with the wiring, 7 without).
   // The caller clamps report VALUES to totalUnpackedBytes, so only the count distinguishes an
-  // early abort from a full decode. Counting bytes read from the archive does NOT work: the stream
-  // path reads the packed region into memory before decoding.
+  // early abort from a full decode. Counting bytes read from the archive is a WEAK channel here:
+  // this fixture's packed region is only ~153 bytes (256 KiB of zeros in LZMA2 copy chunks), so the
+  // I/O difference is tiny; with an incompressible payload it would be large, but the report count
+  // is deterministic and does not depend on payload compressibility.
   // A Copy coder cannot be used: TryDecodeCopyCoder rejects a length mismatch before any routing
   // write, so it can never overflow the routing.
   [Fact]
   public void C8B_Extraction_OverflowAbortsDecoderEarly_WiringEnabled()
   {
-    byte[] plain = new byte[256 * 1024];
-    byte[] packed = Lzma2CopyEncoder.Encode(plain, out byte propsByte);
-    byte[] archive = Build7zSingleLzma2Folder(packed, propsByte, declaredUnpackSize: 16, fileName: "big.bin");
+    byte[] archive = Build7zSingleLzma2Folder(declaredUnpackSize: 16, fileName: "big.bin");
 
     var reports = new List<SevenZipProgress>();
     string dest = TempDir();
@@ -186,6 +186,9 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
       // aborted at the first overflowing chunk and 2 reports arrive; with the wiring removed
       // (abortOnOverflow: false at the call site) the whole 256 KiB is decoded and 7 reports arrive.
       // The threshold 4 leaves margin on both sides of the measured 2 / 7 split.
+      // Lower bound: a fixture rejected before decoding would report 0 and pass an upper-bound-only
+      // assertion, so require at least one report (the initial 0/total report proves decoding started).
+      Assert.True(reports.Count >= 1, $"reports={reports.Count}: the fixture must reach the decoder");
       Assert.True(reports.Count <= 4,
           $"reports={reports.Count}: strict wiring must abort the decoder early (measured 2 with wiring, 7 without)");
     }
@@ -204,7 +207,7 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
   // raw next-header is lowered, keeping the header length identical (3-byte encoding -> 3-byte
   // encoding) so only the two CRCs need recomputing. This avoids hand-building a header that the
   // reader might reject for unrelated structural reasons.
-  private static byte[] Build7zSingleLzma2Folder(byte[] packed, byte propsByte, ulong declaredUnpackSize, string fileName)
+  private static byte[] Build7zSingleLzma2Folder(ulong declaredUnpackSize, string fileName)
   {
     byte[] plain = new byte[256 * 1024];
     using var ms = new MemoryStream();
@@ -219,10 +222,12 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
     int nhSize = (int)sigHeader.NextHeaderSize;
     byte[] nh = archive.AsSpan((int)nhOffset, nhSize).ToArray();
 
-    // Find the 3-byte encoding of the real size (262144 = 0xC4 0x00 0x00) and replace it with a
-    // 3-byte encoding of 16 (0xC0 0x00 0x10), keeping the header length identical.
+    // Find the 3-byte encoding of the real size (262144 = C4 00 00) and replace it with a 3-byte
+    // encoding of 16, keeping the header length identical. 7z numbers are NOT varint: the leading
+    // ones of the first byte count the extra LITTLE-ENDIAN bytes (SevenZipEncodedUInt64.cs:44-83),
+    // so 16 in 3-byte form is C0 10 00, not C0 00 10 (which would be 4096).
     byte[] from = [0xC4, 0x00, 0x00];
-    byte[] to = [0xC0, 0x00, 0x10];
+    byte[] to = [0xC0, 0x10, 0x00];
     int hits = 0;
     for (int i = 0; i + 3 <= nh.Length; i++)
     {
@@ -232,7 +237,7 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
         hits++;
       }
     }
-    Assert.True(hits >= 1, $"declared-size pattern not found in next header (hits={hits})");
+    Assert.Equal(1, hits); // exactly one declared-size field must be patched
 
     nh.CopyTo(archive.AsSpan((int)nhOffset));
     uint nhCrc = Crc32.Compute(nh);
