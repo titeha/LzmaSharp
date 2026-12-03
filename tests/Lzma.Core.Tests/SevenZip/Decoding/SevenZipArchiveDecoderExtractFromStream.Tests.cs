@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
+using Lzma.Core.Checksums;
+using Lzma.Core.Lzma2;
 using Lzma.Core.SevenZip;
 
 namespace Lzma.Core.Tests.SevenZip;
@@ -150,4 +152,97 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
       TryDeleteTree(dir);
     }
   }
+
+  // C8b: coverage of the strict-mode WIRING in ExtractHeaderToDirectory. The four C8 unit tests
+  // construct SubstreamRoutingWriter directly, so removing `abortOnOverflow: true` at the call site
+  // was invisible to the whole suite (measured by the team lead: 1902/5/1907 still passed). This test
+  // drives the real extraction path with a single-LZMA2 folder whose declared unpack size (16) is far
+  // below the actual output (256 KiB), so the incremental LZMA2 stream path writes through the routing
+  // writer and the abort must interrupt the decoder.
+  // Observable channel: the NUMBER of progress reports (measured 2 with the wiring, 7 without).
+  // The caller clamps report VALUES to totalUnpackedBytes, so only the count distinguishes an
+  // early abort from a full decode. Counting bytes read from the archive does NOT work: the stream
+  // path reads the packed region into memory before decoding.
+  // A Copy coder cannot be used: TryDecodeCopyCoder rejects a length mismatch before any routing
+  // write, so it can never overflow the routing.
+  [Fact]
+  public void C8B_Extraction_OverflowAbortsDecoderEarly_WiringEnabled()
+  {
+    byte[] plain = new byte[256 * 1024];
+    byte[] packed = Lzma2CopyEncoder.Encode(plain, out byte propsByte);
+    byte[] archive = Build7zSingleLzma2Folder(packed, propsByte, declaredUnpackSize: 16, fileName: "big.bin");
+
+    var reports = new List<SevenZipProgress>();
+    string dest = TempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      SevenZipArchiveDecodeResult result = SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          ms, SevenZipDecodeOptions.Default, dest, overwrite: false,
+          progress: new CollectingProgress(reports.Add));
+
+      Assert.Equal(SevenZipArchiveDecodeResult.InvalidData, result);
+      // Measured by the team lead on this fixture: with the strict wiring enabled the decoder is
+      // aborted at the first overflowing chunk and 2 reports arrive; with the wiring removed
+      // (abortOnOverflow: false at the call site) the whole 256 KiB is decoded and 7 reports arrive.
+      // The threshold 4 leaves margin on both sides of the measured 2 / 7 split.
+      Assert.True(reports.Count <= 4,
+          $"reports={reports.Count}: strict wiring must abort the decoder early (measured 2 with wiring, 7 without)");
+    }
+    finally
+    {
+      TryDeleteTree(dest);
+    }
+  }
+
+  private sealed class CollectingProgress(Action<SevenZipProgress> onReport) : IProgress<SevenZipProgress>
+  {
+    public void Report(SevenZipProgress value) => onReport(value);
+  }
+
+  // Fixture: a VALID archive produced by the project writer, then the declared unpack size in the
+  // raw next-header is lowered, keeping the header length identical (3-byte encoding -> 3-byte
+  // encoding) so only the two CRCs need recomputing. This avoids hand-building a header that the
+  // reader might reject for unrelated structural reasons.
+  private static byte[] Build7zSingleLzma2Folder(byte[] packed, byte propsByte, ulong declaredUnpackSize, string fileName)
+  {
+    byte[] plain = new byte[256 * 1024];
+    using var ms = new MemoryStream();
+    Assert.Equal(SevenZipArchiveWriteResult.Ok,
+        SevenZipArchiveWriter.BuildLzma2ArchiveToStream([new SevenZipStreamingEntry(fileName, plain.LongLength, () => new MemoryStream(plain))], ms, 1 << 20));
+    byte[] archive = ms.ToArray();
+
+    // Read the start header to locate the next header.
+    Assert.Equal(SevenZipSignatureHeader.ReadResult.Ok,
+        SevenZipSignatureHeader.TryRead(archive.AsSpan(0, SevenZipSignatureHeader.TotalSize), out var sigHeader));
+    long nhOffset = SevenZipSignatureHeader.TotalSize + (long)sigHeader.NextHeaderOffset;
+    int nhSize = (int)sigHeader.NextHeaderSize;
+    byte[] nh = archive.AsSpan((int)nhOffset, nhSize).ToArray();
+
+    // Find the 3-byte encoding of the real size (262144 = 0xC4 0x00 0x00) and replace it with a
+    // 3-byte encoding of 16 (0xC0 0x00 0x10), keeping the header length identical.
+    byte[] from = [0xC4, 0x00, 0x00];
+    byte[] to = [0xC0, 0x00, 0x10];
+    int hits = 0;
+    for (int i = 0; i + 3 <= nh.Length; i++)
+    {
+      if (nh[i] == from[0] && nh[i + 1] == from[1] && nh[i + 2] == from[2])
+      {
+        nh[i] = to[0]; nh[i + 1] = to[1]; nh[i + 2] = to[2];
+        hits++;
+      }
+    }
+    Assert.True(hits >= 1, $"declared-size pattern not found in next header (hits={hits})");
+
+    nh.CopyTo(archive.AsSpan((int)nhOffset));
+    uint nhCrc = Crc32.Compute(nh);
+    var newSig = sigHeader with { NextHeaderCrc = nhCrc };
+    newSig = newSig with { StartHeaderCrc = Crc32.Compute(newSig.GetStartHeaderBytes()) };
+    Span<byte> sigBuf = stackalloc byte[SevenZipSignatureHeader.TotalSize];
+    newSig.Write(sigBuf);
+    sigBuf.CopyTo(archive.AsSpan(0));
+    return archive;
+  }
+
+
 }
