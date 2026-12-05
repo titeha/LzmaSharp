@@ -273,8 +273,12 @@ public sealed class ZipStreamExtractorTests
         entries[1] with { UncompressedSize = 5 }
       ];
 
-      Assert.Equal(ZipExtractResult.InsufficientSpace,
-          ZipStreamExtractor.ExtractToDirectory(ms, entries, dest));
+      // Exact result code depends on whether the temporary volume is measurable: on an
+      // unmeasurable volume the guard passes and a different code is returned. The strong
+      // InsufficientSpace assertion lives in the pre-flight tests where the volume is controlled.
+      // Here we only prove the overflow guard let the sum through instead of InvalidData.
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest);
+      Assert.NotEqual(ZipExtractResult.InvalidData, result);
     }
     finally
     {

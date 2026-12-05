@@ -1283,10 +1283,8 @@ public class SevenZipFolderDecoderTests
     byte[] packedStreams = [0x01, 0x02, 0x03, 0x04, 0x05];
     SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(coder, packedStreams, declaredUnpackSize);
 
-    long before = GC.GetAllocatedBytesForCurrentThread();
     SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToArray(
         streamsInfo, packedStreams, 0, SevenZipDecodeOptions.Default, out byte[] _);
-    long after = GC.GetAllocatedBytesForCurrentThread();
 
     return result;
   }
@@ -1338,6 +1336,10 @@ public class SevenZipFolderDecoderTests
       $"дельта аллокаций {delta} байт — меньше 1 МиБ после правки");
   }
 
+  // HeavyAlloc: this boundary test really allocates ~1 GiB (PPMd model). The trait lets CI
+  // exclude it with --filter "Category!=HeavyAlloc"; it still runs by default so coverage is
+  // not lost.
+  [Trait("Category", "HeavyAlloc")]
   [Fact]
   public void C5A_Boundary_Ppmd_MemSizeExactlyOneGiB_IsNotRejectedByLimit()
   {
@@ -1352,6 +1354,7 @@ public class SevenZipFolderDecoderTests
     Assert.NotEqual(SevenZipFolderDecodeResult.NotSupported, result);
   }
 
+  [Trait("Category", "HeavyAlloc")]
   [Fact]
   public void C5A_Boundary_Lzma1_DictionaryExactlyOneGiB_IsNotRejectedByLimit()
   {
@@ -2147,6 +2150,7 @@ public class SevenZipFolderDecoderTests
 
   // Граничный тест (§5.3): propertiesByte = 36 => ровно 1 ГиБ. Предел строгий «>», поэтому на
   // границе отклонения не происходит — фактический код не NotSupported (на мусоре — InvalidData).
+  [Trait("Category", "HeavyAlloc")]
   [Fact]
   public void C5B_Boundary_Lzma2DictionaryExactly1GiB_IsNotRejectedByLimit()
   {

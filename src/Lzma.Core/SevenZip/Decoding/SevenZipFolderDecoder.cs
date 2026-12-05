@@ -420,8 +420,8 @@ public static class SevenZipFolderDecoder
     // RES-002: СУММА заявленных распакованных размеров потоков folder'а проверяется до любой
     // аллокации new byte[expectedUnpackSize] в кодеках; предел — от длины переданного
     // packed-слайса (в основном маршруте это packed-регион архива).
-    // new byte[expectedUnpackSize] в кодеках. Сумма считается с насыщением: элементы — ulong
-    // из недоверенного заголовка и могут превышать long.MaxValue.
+    // Сумма считается с насыщением: элементы — ulong из недоверенного заголовка и могут
+    // превышать long.MaxValue.
     long declaredUnpackTotal = 0;
     for (int i = 0; i < folderUnpackSizes.Length; i++)
     {
@@ -1448,8 +1448,8 @@ public static class SevenZipFolderDecoder
     // RES-002: СУММА заявленных распакованных размеров потоков folder'а проверяется до любой
     // аллокации new byte[expectedUnpackSize] в кодеках; предел — от длины переданного
     // packed-слайса (в основном маршруте это packed-регион архива).
-    // new byte[expectedUnpackSize] в кодеках. Сумма считается с насыщением: элементы — ulong
-    // из недоверенного заголовка и могут превышать long.MaxValue.
+    // Сумма считается с насыщением: элементы — ulong из недоверенного заголовка и могут
+    // превышать long.MaxValue.
     long declaredUnpackTotal = 0;
     for (int i = 0; i < folderUnpackSizes.Length; i++)
     {

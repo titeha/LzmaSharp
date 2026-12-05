@@ -118,6 +118,11 @@ public sealed class SevenZipFolderDecoderBzip2Tests
   // the test passes. The 8 MiB threshold is derived from the two measured numbers:
   // 4 550 808 * 1.3 ~= 5 916 050 (lower bound) and 22 244 424 (upper bound, before the fix);
   // 8 MiB = 8 388 608 lies strictly between them.
+  // NOTE (team lead, C12 acceptance): this test is deliberately NOT marked HeavyAlloc. It allocates
+  // ~4 MiB of payload plus ~4.3 MiB of format tables, i.e. ~8-12 MiB — not the ~1 GiB class of the
+  // C5A/C5B boundary tests. It is the blocking regression for MAJOR-1 (BZip2 unbounded output), so
+  // excluding it from CI would drop a security regression. The C12 contract wrongly described a
+  // 256 MiB case in this file; no such test exists.
   [Fact]
   public void SEC012B_RED_Bzip2_ActualGreaterThanDeclared_InvalidDataWithBoundedAllocation()
   {
