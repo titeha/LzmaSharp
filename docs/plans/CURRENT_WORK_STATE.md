@@ -2,12 +2,12 @@
 doc_kind: current-work-plan
 status: active
 project: LzmaSharp
-last_verified_date: 2026-11-13
+last_verified_date: 2026-11-29
 main_branch: main
 main_commit: f342fde11295941dff725b48b0468b2819de03fb
 active_work_branch: fix/sec004-codec-limits
-active_work_commit: a5b215d
-next_task: "C6 (модель бюджета операции: internal pure-тип + тесты-инварианты, к production не подключается) — контракт готовит тимлид, исполнитель ornith-1.5-35b-a3b; затем C7 (фактический останов вывода в ZIP) и C8 (бюджет вывода в 7z) — обязательно кросс-семейное ревью; далее C9 (design STRONG_ONLY, нужен свежий аудит call graph), C2 (косметика ZIP), C10 (публичные опции — отдельное подтверждение владельца), C11 (gate фазы). RES-001/RES-002/M9 закрыты и опубликованы в 1.3.0; RES-003 закрыт в ветке и ждёт merge. Карточка M8 (UI-сообщение NotSupported) открыта. Ручные работы владельца — в .agent/MANUAL_TASKS.md"
+active_work_commit: 9ba0acd
+next_task: "C9 (число одновременно открытых выходных файлов, design STRONG_ONLY — нужен свежий аудит call graph) → релизные ноты 1.4.0 с обязательным разделом совместимости → C11 (gate фазы) → merge в main → релиз 1.4.0 → C10 (единый бюджет операции + абсолютный потолок + публичные опции, отдельное подтверждение владельца) → C13 (UI: M8/MAJOR-6, m1, m7, SEC-015). Закрыто и влито в ветку: RES-001/RES-002/M9 (опубликованы в 1.3.0), RES-003, SEC-010 (C2/C2b), SEC-013, SEC-014/014b, SEC-016, SEC-017, SEC-012 (MAJOR-1 целиком), C6 (модель бюджета, internal, к production не подключён), C7 и C8 (останов вывода, оба с кросс-семейным ревью), C12 (дешёвые MINOR), doc-tail D1/D2. Ревью ветки и ревью SEC-012/C7/C8 разобраны; незакрытое из них — только формулировки, внесённые в SDL/README/Description. HeavyAlloc исключён из CI по решению владельца. Ручные работы владельца — в .agent/MANUAL_TASKS.md"
 ---
 
 # LzmaSharp: текущее состояние работ и ближайший план
@@ -96,9 +96,26 @@ reparse-компонентах в цепочке пути назначения, 
 
 ```text
 branch: fix/sec004-codec-limits (от main = f342fde)
-commit: a5b215d (da4c002 — C5a: PPMd memSize и словарь LZMA1; a5b215d — C5b: словарь LZMA2)
-date:   2026-11-13
+commit: 9ba0acd (doc-tail D2; предыдущие: cf24571 D1 SDL, cdade34 CI HeavyAlloc,
+        9828f0b C12, b5e6648 C8c, cb95afe C8b, 5850677 C8, 2dac51a C7, 529e090 SEC-016,
+        a070f5c SEC-017, 6215abc SEC-014b, d77061e SEC-014, eb42523 SEC-013,
+        4a20b15 SEC-012b, 601a196 SEC-012c, 65819e6 SEC-012a, 548fe78 C2b, 3cff177 C2,
+        f9f094c C6, ca36637 doc-tail C5, a5b215d C5b, da4c002 C5a)
+date:   2026-11-29
 ```
+
+**Состояние ветки на `9ba0acd` (проверено тимлидом):** `Lzma.Core.Tests` 1903 passed / 5 skipped /
+1908; `Lzma.Ui.Tests` 239 / 0 / 0; `dotnet build -c Release -t:Rebuild` 0 ошибок / 67 предупреждений.
+CI run `47534129671` (`9828f0b`) — success на трёх ОС; для `b5e6648` run `47193034128` — success
+на трёх ОС после re-run владельцем (условие «зелёный macOS-job на финальном коммите» выполнено).
+Три гигабайтных граничных теста помечены `HeavyAlloc` и исключены из CI и из прогона перед
+публикацией по решению владельца 2026-11-29; локально по умолчанию выполняются, security-регрессии
+намеренно не маркированы и остаются в CI.
+
+Ниже сохранена историческая контрольная точка C5a/C5b (`a5b215d`) — она описывает только RES-003
+и не отражает последующие шаги ветки.
+
+#### Историческая контрольная точка C5a/C5b (RES-003)
 
 Ветка закрывает **RES-003** (аллокации буферов кодеков по недоверенным свойствам). Добавлена
 internal-константа `SevenZipMemoryPolicy.MaxCodecBufferBytes = 1 ГиБ` (значение утверждено
