@@ -198,9 +198,203 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
     }
   }
 
+  // T1: the peak number of simultaneously OPEN output files during a 7z folder decode is bounded to
+  // a constant (measured, not O(N)), WITHOUT a production seam. Channel: from inside the public
+  // IProgress<SevenZipProgress> callback, count staged *.tmp files that CANNOT be re-opened with
+  // FileShare.None (a sharing violation means the decoder still holds the handle).
+  //
+  // Counting *.tmp files ON DISK would be wrong: a closed-but-unpublished staged file still sits on
+  // disk until the folder is published, so the on-disk count grows to N even after a correct lazy
+  // fix. The contract's original wording described that weaker channel; the executor corrected it
+  // and the team lead confirmed the correction. After the lazy fix: open <= 2 at every mid report;
+  // before the fix (eager open of every substream up front) open == N from the first decode report.
+  //
+  // Fixture: a solid LZMA2 folder of N incompressible files (one folder, N substreams). Payloads are
+  // >= the 64 KiB LZMA2 output chunk, so at most one segment completes per report and the count is
+  // observed growing rather than jumping straight to N.
+  // Deterministic, >=64 KiB payload (repeated phrase) so a single LZMA2 output chunk (64 KiB) cannot
+  // complete a whole 256 KiB segment: at most one segment completes per decode progress report, which
+  // keeps the *.tmp count observable as it grows. Distinct per file for byte-equality assertions.
+  private static byte[] MakePayload(int index, int size)
+  {
+    string phrase = "C9b-payload-" + index + "-0123456789-";
+    string repeated = string.Concat(Enumerable.Repeat(phrase, (size / phrase.Length) + 1));
+    return Encoding.UTF8.GetBytes(repeated)[..size];
+  }
+
+  private static (byte[] Archive, string[] Names, byte[][] Data) BuildSolidFolder(int fileCount, int fileSize)
+  {
+    var names = new string[fileCount];
+    var data = new byte[fileCount][];
+    var entries = new SevenZipStreamingEntry[fileCount];
+    // Snapshot of the index into a local: the lambda captures the variable by reference (the same
+    // trap as B2 in the decoder), so i must be fixed per iteration.
+    for (int i = 0; i < fileCount; i++)
+    {
+      int k = i;
+      names[k] = "f" + k + ".bin";
+      data[k] = MakePayload(k, fileSize);
+      entries[k] = new SevenZipStreamingEntry(names[k], data[k].LongLength, () => new MemoryStream(data[k]));
+    }
+    using var ms = new MemoryStream();
+    Assert.Equal(SevenZipArchiveWriteResult.Ok,
+        SevenZipArchiveWriter.BuildLzma2SolidArchiveToStream(entries, ms, 1 << 20));
+    return (ms.ToArray(), names, data);
+  }
+
+  [Fact]
+  public void PeakOpenOutputFiles_Bounded_SpanPath()
+  {
+    const int n = 16;
+    const int size = 256 * 1024;
+    (byte[] archive, string[] names, byte[][] data) = BuildSolidFolder(n, size);
+
+    var midReports = new List<(long Processed, long Total, int Tmp)>();
+    int maxTmp = 0;
+    string dest = TempDir();
+    try
+    {
+      SevenZipArchiveDecodeResult result = SevenZipArchiveDecoder.ExtractToDirectory(
+          archive, SevenZipDecodeOptions.Default, dest, overwrite: false, out _,
+          progress: new CollectingProgress(p =>
+          {
+            int tmp = CountOpenFiles(dest);
+            maxTmp = Math.Max(maxTmp, tmp);
+            if (p.BytesProcessed > 0 && p.BytesProcessed < p.TotalBytes)
+              midReports.Add((p.BytesProcessed, p.TotalBytes, tmp));
+          }),
+          token: default);
+
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, result);
+      for (int i = 0; i < n; i++)
+      {
+        string path = Path.Combine(dest, names[i]);
+        Assert.True(File.Exists(path), $"{names[i]} must exist");
+        Assert.Equal(data[i], File.ReadAllBytes(path));
+      }
+      // T1 assertion: at every mid-decode report at most 2 output files are open at once.
+      Assert.NotEmpty(midReports);
+      foreach (var (processed, total, tmp) in midReports)
+        Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  [Fact]
+  public void PeakOpenOutputFiles_Bounded_StreamPath()
+  {
+    const int n = 8;
+    const int size = 256 * 1024;
+    (byte[] archive, string[] names, byte[][] data) = BuildSolidFolder(n, size);
+
+    var midReports = new List<(long Processed, long Total, int Tmp)>();
+    int maxTmp = 0;
+    string dest = TempDir();
+    try
+    {
+      using var archiveMs = new MemoryStream(archive, writable: false);
+      SevenZipArchiveDecodeResult result = SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false,
+          progress: new CollectingProgress(p =>
+          {
+            int tmp = CountOpenFiles(dest);
+            maxTmp = Math.Max(maxTmp, tmp);
+            if (p.BytesProcessed > 0 && p.BytesProcessed < p.TotalBytes)
+              midReports.Add((p.BytesProcessed, p.TotalBytes, tmp));
+          }),
+          token: default);
+
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, result);
+      for (int i = 0; i < n; i++)
+      {
+        string path = Path.Combine(dest, names[i]);
+        Assert.True(File.Exists(path), $"{names[i]} must exist");
+        Assert.Equal(data[i], File.ReadAllBytes(path));
+      }
+      Assert.NotEmpty(midReports);
+      foreach (var (processed, total, tmp) in midReports)
+        Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  // T2: close-before-rollback residue check. Solid 4-substream folder, one byte flipped inside the
+  // packed region, then extract. On success of the abort path the destination must not exist and no
+  // *.tmp/*.bak residue may remain anywhere (rollback removes the closed staged files).
+  //
+  // Honest limitation: on Linux/macOS `unlink` of an OPEN file succeeds, so Rollback removes the
+  // staged file even if it had NOT been closed first. This test therefore only BITES on
+  // windows-latest (CI covers ubuntu/windows/macos, so the guard is real but not universal). Do not
+  // read it as proving close-before-rollback on every platform.
+  [Fact]
+  public void CorruptedSolidFolder_RollbackLeavesNoResidue()
+  {
+    (byte[] archive, string[] names, byte[][] data) = BuildSolidFolder(4, 32 * 1024);
+
+    // Corrupt a byte deep inside the packed region (well past the header) so at least one substream
+    // is fully decoded and one is mid-write when the failure hits.
+    byte[] bytes = archive;
+    int corruptAt = 256;
+    if (corruptAt >= bytes.Length - 1)
+      corruptAt = bytes.Length / 2;
+    bytes[corruptAt] ^= 0xFF;
+
+    // dest должен НЕ существовать до извлечения (как в существующем тесте «ПорченыйАрхив»): тогда
+    // root-каталог трекается журналом и удаляется откатом. Предсуществующий каталог откат не удаляет.
+    string parent = TempDir();
+    string dest = Path.Combine(parent, "out");
+    try
+    {
+      using var archiveMs = new MemoryStream(bytes, writable: false);
+      SevenZipArchiveDecodeResult result = SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false);
+
+      Assert.Equal(SevenZipArchiveDecodeResult.InvalidData, result);
+      Assert.False(Directory.Exists(dest), "destination must be rolled back");
+
+      // No staged residue anywhere under the (deleted) destination; the check is defensive for the
+      // case the OS left a file behind. On Windows an unclosed .tmp would survive a failed delete.
+      if (Directory.Exists(dest))
+      {
+        var residue = Directory.GetFiles(dest, "*", SearchOption.AllDirectories)
+            .Where(f => f.EndsWith(".tmp", StringComparison.Ordinal)
+                     || f.EndsWith(".bak", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Empty(residue);
+      }
+    }
+    finally { TryDeleteTree(parent); }
+  }
+
   private sealed class CollectingProgress(Action<SevenZipProgress> onReport) : IProgress<SevenZipProgress>
   {
     public void Report(SevenZipProgress value) => onReport(value);
+  }
+
+  // Считает, сколько *.tmp-файлов ОТКРЫТО под дескриптором в момент вызова (R4: не более 2
+  // выходных файлов открыто одновременно).
+  // Проверка через FileShare.None: если декодер держит файл открытым, kernel не даёт открыть его
+  // повторно (нарушение обмена => «открыто»). Это прямо измеряет уязвимость (Windows EPERM на
+  // перенос открытого файла), в отличие от подсчёта *.tmp на диске, куда попадают уже закрытые,
+  // но ещё не опубликованные файлы.
+  // Ограничение: на pure-linux FileShare.None не всегда ловит совместное открытие, поэтому
+  // метрика надёжна на kernel-Windows (здесь); для универсальности — аналогично T2, тест «кушает»
+  // в первую очередь на windows-latest.
+  private static int CountOpenFiles(string root)
+  {
+    int open = 0;
+    foreach (string f in Directory.GetFiles(root, "*.tmp", SearchOption.AllDirectories))
+    {
+      try
+      {
+        using var _ = File.Open(f, FileMode.Open, FileAccess.Read, FileShare.None);
+      }
+      catch
+      {
+        open++;
+      }
+    }
+    return open;
   }
 
   // Fixture: a VALID archive produced by the project writer, then the declared unpack size in the

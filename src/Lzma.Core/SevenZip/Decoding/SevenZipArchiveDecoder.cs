@@ -1198,9 +1198,16 @@ public static partial class SevenZipArchiveDecoder
           if (filterActive && !folderHasSelected[folder])
             continue;
 
-          var openStreams = new List<FileStream>();
+          // R6: фабрика открывает ТОЛЬКО снимки итерации (R3 — нет ссылки на i/plan[i]/fullPaths[i]);
+          // journal-трекинг — в начале (откат сможет удалить любой созданный staged-файл), а
+          // folderStaged.Add и factory-Segment — в той же итерации, чтобы списки не разойшлись.
+          // Инвариант: «IsComplete ⇒ каждый выбранный сегмент стал текущим ⇒ каждый путь из
+          // folderStaged существует на диске».
           var segments = new List<SubstreamRoutingWriter.Segment>();
           var folderStaged = new List<(string Staged, string Final)>();
+
+          // R5: объявляем ДО try, чтобы finally мог потерпеть бросок из конструктора.
+          SubstreamRoutingWriter? routing = null;
 
           try
           {
@@ -1210,18 +1217,25 @@ public static partial class SevenZipArchiveDecoder
               if (plan[i].Kind != ExtractEntryKind.DataFile || plan[i].FolderIndex != folder)
                 continue;
 
-              // Выбранный подпоток → файл на диск; невыбранный → Stream.Null (folder всё равно
-              // декодируется целиком, но невыбранные данные отбрасываются). Все подпотоки folder-а
-              // ОБЯЗАНЫ присутствовать в сегментах по порядку, иначе раскладка не сойдётся.
+              // Выбранный подпоток → фабрика открывает staged-файл лениво, когда сегмент станет
+              // текущим; невыбранный → Stream.Null (folder всё равно декодируется целиком, но
+              // невыбранные данные отбрасываются). Все подпотоки folder-а ОБЯЗАНЫ присутствовать
+              // в сегментах по порядку, иначе раскладка не сойдётся.
               if (!filterActive || selected[i])
               {
                 folderFirstName ??= plan[i].Name;
                 string stagedPath = journal.CreateStagedPath(fullPaths[i]);
                 journal.TrackUnpublishedStaged(stagedPath);
-                var fs = new FileStream(StagedExtractionJournal.ToFileSystemPath(stagedPath), FileMode.Create, FileAccess.Write);
-                openStreams.Add(fs);
+                // R3: снимки итерации — фабрика захватывает их по ссылке, но они фиксированы на
+                // этой итерации, поэтому все N фабрик открывают СВОИ пути, а не последний.
+                string openedPath = StagedExtractionJournal.ToFileSystemPath(stagedPath);
+                long size = plan[i].Size;
+                bool hasCrc = plan[i].HasCrc;
+                uint expectedCrc = plan[i].ExpectedCrc;
                 folderStaged.Add((stagedPath, fullPaths[i]));
-                segments.Add(new SubstreamRoutingWriter.Segment(fs, plan[i].Size, plan[i].HasCrc, plan[i].ExpectedCrc));
+                segments.Add(new SubstreamRoutingWriter.Segment(
+                    () => new FileStream(openedPath, FileMode.Create, FileAccess.Write),
+                    size, hasCrc, expectedCrc));
               }
               else
               {
@@ -1234,7 +1248,7 @@ public static partial class SevenZipArchiveDecoder
 
             // C8: ранний останов — при переполнении раскладки декодер прерывается, а не
             // дорабатывает весь packed-поток. Код результата прежний (InvalidData).
-            var routing = new SubstreamRoutingWriter([.. segments], abortOnOverflow: true);
+            routing = new SubstreamRoutingWriter([.. segments], abortOnOverflow: true);
 
             // within-folder прогресс → глобальный (как в DecodeToArray).
             long processedBefore = processedUnpackedBytes;
@@ -1273,28 +1287,17 @@ public static partial class SevenZipArchiveDecoder
           }
           finally
           {
-            // MINOR-4 (ревью B5a): exception-safe disposal — если Dispose одного потока
-            // откажет, остальные всё равно закрываются, иначе Rollback не сможет удалить
-            // .tmp (Windows блокирует удаление открытого файла). Первое исключение
-            // запоминается и бросается ПОСЛЕ disposal всех потоков.
-            Exception? firstDisposeError = null;
-            foreach (FileStream fs in openStreams)
-            {
-              try
-              {
-                fs.Dispose();
-              }
-              catch (Exception ex)
-              {
-                // Запоминаем первое; остальные глушим — все потоки обязаны быть закрыты,
-                // иначе Rollback не сможет удалить .tmp на Windows.
-                firstDisposeError ??= ex;
-              }
-            }
-            if (firstDisposeError is not null)
-              System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstDisposeError)
-                  .Throw(); // сохраняем исходный стек-трейс сбоя Dispose (ревью B7, m-3).
+            // R5: закрываем владеемую цель folder'а (лениво открытый staged-файл), если он есть.
+            // Dispose идемпотентен и никогда не бросает (C9a), фиксируя первую ошибку в CloseError.
+            // Закрываем ПЕРЕД публикацией и откатом: на Windows открытый .tmp не удаляется,
+            // поэтому закрытие — обязательное условие чистого отката.
+            routing?.Dispose();
           }
+
+          // R5: если закрытие цели завершилось ошибкой, возвращаем InternalError, а не гасим
+          // исходный сбой ошибкой disposal (как было до этого шага). Все пути уже прошли finally.
+          if (routing is not null && routing.CloseError is not null)
+            return SevenZipArchiveDecodeResult.InternalError;
 
           // Публикация folder-а: все временные потоки закрыты (R1 — Windows не позволяет
           // переносить открытый файл), раскладка и CRC проверены.
