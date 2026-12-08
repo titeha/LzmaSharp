@@ -276,6 +276,9 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
       Assert.NotEmpty(midReports);
       foreach (var (processed, total, tmp) in midReports)
         Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
+      // MINOR-1 (C9 review): maxTmp was accumulated but never asserted, leaving reports outside the
+      // mid-decode window unbounded. Measured peak is 1; <= 2 keeps one unit of platform tolerance.
+      Assert.True(maxTmp <= 2, $"max open tmp over ALL reports={maxTmp}");
     }
     finally { TryDeleteTree(dest); }
   }
@@ -314,6 +317,9 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
       Assert.NotEmpty(midReports);
       foreach (var (processed, total, tmp) in midReports)
         Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
+      // MINOR-1 (C9 review): maxTmp was accumulated but never asserted, leaving reports outside the
+      // mid-decode window unbounded. Measured peak is 1; <= 2 keeps one unit of platform tolerance.
+      Assert.True(maxTmp <= 2, $"max open tmp over ALL reports={maxTmp}");
     }
     finally { TryDeleteTree(dest); }
   }
@@ -331,12 +337,14 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
   {
     (byte[] archive, string[] names, byte[][] data) = BuildSolidFolder(4, 32 * 1024);
 
-    // Corrupt a byte deep inside the packed region (well past the header) so at least one substream
-    // is fully decoded and one is mid-write when the failure hits.
+    // MAJOR-1 (C9 review): the offset must land INSIDE the packed region, not in the next-header.
+    // A magic 256 on this 327-byte fixture hit the header, so extraction never started and the test
+    // was vacuous (proven by the reviewer with an offset sweep and a leak mutation). Half the archive
+    // length is measured to reach the folder loop. The non-vacuity guard below pins that.
     byte[] bytes = archive;
-    int corruptAt = 256;
+    int corruptAt = bytes.Length / 2;
     if (corruptAt >= bytes.Length - 1)
-      corruptAt = bytes.Length / 2;
+      corruptAt = bytes.Length - 2;
     bytes[corruptAt] ^= 0xFF;
 
     // dest должен НЕ существовать до извлечения (как в существующем тесте «ПорченыйАрхив»): тогда
@@ -345,23 +353,22 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
     string dest = Path.Combine(parent, "out");
     try
     {
+      int filesReported = 0;
       using var archiveMs = new MemoryStream(bytes, writable: false);
       SevenZipArchiveDecodeResult result = SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
-          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false);
+          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false,
+          currentFile: new CollectingFileProgress(_ => filesReported++));
 
       Assert.Equal(SevenZipArchiveDecodeResult.InvalidData, result);
+      // Non-vacuity guard: a header rejection also yields InvalidData, so require that the folder
+      // decode actually started. Without this the test passes without exercising rollback at all.
+      Assert.True(filesReported >= 1, "the fixture must reach the folder decode, not fail in the header");
       Assert.False(Directory.Exists(dest), "destination must be rolled back");
 
-      // No staged residue anywhere under the (deleted) destination; the check is defensive for the
-      // case the OS left a file behind. On Windows an unclosed .tmp would survive a failed delete.
-      if (Directory.Exists(dest))
-      {
-        var residue = Directory.GetFiles(dest, "*", SearchOption.AllDirectories)
-            .Where(f => f.EndsWith(".tmp", StringComparison.Ordinal)
-                     || f.EndsWith(".bak", StringComparison.Ordinal))
-            .ToArray();
-        Assert.Empty(residue);
-      }
+      // MINOR-2 (C9 review): the residue check used to sit inside `if (Directory.Exists(dest))` AFTER
+      // Assert.False(Directory.Exists(dest)) — unreachable. Assert on the surviving parent instead.
+      Assert.Empty(Directory.GetFiles(parent, "*.tmp", SearchOption.AllDirectories));
+      Assert.Empty(Directory.GetFiles(parent, "*.bak", SearchOption.AllDirectories));
     }
     finally { TryDeleteTree(parent); }
   }
@@ -382,6 +389,11 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
   // в первую очередь на windows-latest.
   private static int CountOpenFiles(string root)
   {
+    // MINOR-3 (C9 review): a bare catch counted ANY exception as "open" (missing directory, access
+    // denied, a third-party sharing violation from AV/indexer under %TEMP%), which could flake T1.
+    if (!Directory.Exists(root))
+      return 0;
+
     int open = 0;
     foreach (string f in Directory.GetFiles(root, "*.tmp", SearchOption.AllDirectories))
     {
@@ -389,12 +401,15 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
       {
         using var _ = File.Open(f, FileMode.Open, FileAccess.Read, FileShare.None);
       }
-      catch
-      {
-        open++;
-      }
+      catch (IOException) { open++; }
+      catch (UnauthorizedAccessException) { open++; }
     }
     return open;
+  }
+
+  private sealed class CollectingFileProgress(Action<string> onReport) : IProgress<string>
+  {
+    public void Report(string value) => onReport(value);
   }
 
   // Fixture: a VALID archive produced by the project writer, then the declared unpack size in the

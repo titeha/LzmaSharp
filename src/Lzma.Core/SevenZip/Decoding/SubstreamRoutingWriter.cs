@@ -64,6 +64,10 @@ internal sealed class SubstreamRoutingWriter : Stream
     /// </summary>
     public Segment(Stream target, long length, bool hasCrc, uint expectedCrc)
     {
+      // MINOR-4 (C9 review): симметрия с конструктором фабрики — отказ на construction, а не
+      // NullReferenceException посреди декодирования.
+      ArgumentNullException.ThrowIfNull(target);
+
       Target = target;
       Open = null;
       Length = length;

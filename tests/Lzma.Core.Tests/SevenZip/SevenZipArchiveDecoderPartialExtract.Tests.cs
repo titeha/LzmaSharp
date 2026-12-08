@@ -178,9 +178,11 @@ public sealed class SevenZipArchiveDecoderPartialExtractTests
   }
 
   // T1b: partial extract with N>1 SELECTED and >=1 UNSELECTED substream in the SAME folder. The
-  // selected files are byte-equal and the unselected ones do not exist. This pins R4 (Stream.Null
-  // segments keep CRC validation) end-to-end: the whole folder is decoded, unselected substreams go
-  // to Stream.Null and still get CRC-checked.
+  // selected files are byte-equal and the unselected ones do not exist.
+  // HONEST SCOPE (C9 review MAJOR-2): this does NOT pin R4 end-to-end. The reviewer disabled CRC
+  // validation for fixed targets in a scratch copy and this test stayed green; only the writer-level
+  // T0_StreamNull_CrcStillValidated_R4 catches that. A caller-side R4 regression (corrupt the declared
+  // CRC of an UNSELECTED substream and expect InvalidData) is still missing — tracked as a follow-up.
   [Fact]
   public void Solid_MixedSelection_StreamPath_SelectedByteEqual_UnselectedAbsent()
   {
