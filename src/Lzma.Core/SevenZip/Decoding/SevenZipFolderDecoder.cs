@@ -431,7 +431,7 @@ public static class SevenZipFolderDecoder
         : declaredUnpackTotal + (long)size;
     }
 
-    if (declaredUnpackTotal > SevenZipMemoryPolicy.GetMaxUnpackBytes(packedStreams.Length))
+    if (declaredUnpackTotal > SevenZipMemoryPolicy.ResolveMaxUnpackBytes(packedStreams.Length, options))
       return SevenZipFolderDecodeResult.NotSupported;
 
     // BCJ2 — multi-stream coder, обрабатываем отдельной веткой (не линейный конвейер 1in/1out).
@@ -451,6 +451,7 @@ public static class SevenZipFolderDecoder
         streamsInfo,
         packedStreams,
         folderIndex,
+        options,
         out byte[][] inputs);
 
       if (rInputs != SevenZipFolderDecodeResult.Ok)
@@ -1420,14 +1421,25 @@ public static class SevenZipFolderDecoder
       => SevenZipBcj2Decoder.DecodeToArray(buf0, buf1, buf2, buf3, outSize, out output);
 
   public static SevenZipFolderDecodeResult TryDecodeBcj2InputStreamsToArrays(
-  SevenZipStreamsInfo streamsInfo,
-  ReadOnlySpan<byte> packedStreams,
-  int folderIndex,
-  out byte[][] decodedInputStreams)
+      SevenZipStreamsInfo streamsInfo,
+      ReadOnlySpan<byte> packedStreams,
+      int folderIndex,
+      out byte[][] decodedInputStreams)
+    => TryDecodeBcj2InputStreamsToArrays(streamsInfo, packedStreams, folderIndex,
+        SevenZipDecodeOptions.Default, out decodedInputStreams);
+
+  public static SevenZipFolderDecodeResult TryDecodeBcj2InputStreamsToArrays(
+      SevenZipStreamsInfo streamsInfo,
+      ReadOnlySpan<byte> packedStreams,
+      int folderIndex,
+      SevenZipDecodeOptions options,
+      out byte[][] decodedInputStreams)
   {
     decodedInputStreams = [];
 
     ArgumentNullException.ThrowIfNull(streamsInfo);
+
+    ArgumentNullException.ThrowIfNull(options);
 
     if (streamsInfo.PackInfo is not { })
       return SevenZipFolderDecodeResult.InvalidData;
@@ -1459,7 +1471,7 @@ public static class SevenZipFolderDecoder
         : declaredUnpackTotal + (long)size;
     }
 
-    if (declaredUnpackTotal > SevenZipMemoryPolicy.GetMaxUnpackBytes(packedStreams.Length))
+    if (declaredUnpackTotal > SevenZipMemoryPolicy.ResolveMaxUnpackBytes(packedStreams.Length, options))
       return SevenZipFolderDecodeResult.NotSupported;
 
     SevenZipFolder folder = unpackInfo.Folders[folderIndex];

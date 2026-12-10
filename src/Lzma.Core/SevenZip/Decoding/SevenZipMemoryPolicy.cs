@@ -58,4 +58,19 @@ internal static class SevenZipMemoryPolicy
     long limit = byAmplification > FloorBytes ? byAmplification : FloorBytes;
     return limit > CapBytes ? CapBytes : limit;
   }
+
+  /// <summary>
+  /// C10: предел заявленного распакованного объёма folder'а с учётом явной опции вызывающего.
+  /// null в опции — действующая политика; заданное значение ЗАМЕНЯЕТ вычисленный предел
+  /// (ветвь усиления не применяется).
+  /// </summary>
+  internal static long ResolveMaxUnpackBytes(long packedLength, SevenZipDecodeOptions options)
+    => options.MaxInMemoryFolderUnpackBytes ?? GetMaxUnpackBytes(packedLength);
+
+  /// <summary>
+  /// C10: предел одной аллокации буфера кодека с учётом явной опции вызывающего.
+  /// null в опции — действующая политика (1 ГиБ). Подключается к точкам проверки в C10a3.
+  /// </summary>
+  internal static long ResolveMaxCodecBufferBytes(SevenZipDecodeOptions options)
+    => options.MaxCodecBufferBytes ?? MaxCodecBufferBytes;
 }
