@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.IO;
+using Lzma.Core.Lzma1;
 using Lzma.Core.SevenZip;
 
 namespace Lzma.Core.Tests.SevenZip;
@@ -280,6 +283,277 @@ public sealed class SevenZipFolderDecoderOptionsTests
     SevenZipHeader header = reader.Header.Value;
     SevenZipStreamsInfo streamsInfo = header.StreamsInfo;
     return (streamsInfo, (byte[])reader.PackedStreams.ToArray());
+  }
+
+  // ============================================================
+  // C10a3: codec-buffer limit (MaxCodecBufferBytes) wiring at the seven sites.
+  // ============================================================
+
+  // Site 1 (fast LZMA2 stream, DecodeFolderToStream): a real LZMA2 archive whose dictionary is above
+  // the lowered limit must be refused as NotSupported, while it decodes Ok at Default.
+  [Fact]
+  public void C10_FastStreamSite_HonoursLoweredCodecLimit()
+  {
+    const long dictBytes = 8L << 20; // 8 MiB dictionary: > lowered (1 MiB), <= Default (1 GiB)
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildLzma2ArchiveWithDictionary(
+        unpackBytes: 256 * 1024, dictSize: (int)dictBytes);
+
+    using var outDefault = new MemoryStream();
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToStream(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, outDefault, out long _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 20 }; // 1 MiB
+    using var outLowered = new MemoryStream();
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToStream(
+        streamsInfo, packed, 0, lowered, outLowered, out long _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Site 2 (LZMA2 stream-from-archive, DecodeFolderStreamToStream): same fixture as site 1, fed
+  // through a Stream archive. Default -> Ok, lowered -> NotSupported.
+  [Fact]
+  public void C10_StreamFromArchiveSite_HonoursLoweredCodecLimit()
+  {
+    const long dictBytes = 8L << 20; // 8 MiB dictionary
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildLzma2ArchiveWithDictionary(
+        unpackBytes: 256 * 1024, dictSize: (int)dictBytes);
+
+    using var archive = new MemoryStream(packed);
+    using var outDefault = new MemoryStream();
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderStreamToStream(
+        streamsInfo, archive, packedBaseOffset: 0, folderIndex: 0,
+        SevenZipDecodeOptions.Default, outDefault, out long _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 20 }; // 1 MiB
+    using var archive2 = new MemoryStream(packed);
+    using var outLowered = new MemoryStream();
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderStreamToStream(
+        streamsInfo, archive2, packedBaseOffset: 0, folderIndex: 0,
+        lowered, outLowered, out long _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Site 3 (PPMd memSize, DecodeFolderToArray pipeline): PPMd model memory (16 MiB from the writer)
+  // is above the lowered 1 MiB limit -> NotSupported, while it decodes Ok at Default.
+  [Fact]
+  public void C10_PpmdSite_HonoursLoweredCodecLimit()
+  {
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildPpmdArchive(256 * 1024);
+
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 20 }; // 1 MiB
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, lowered, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Site 4 (LZMA2 dictionary, in-memory pipeline DecodeFolderToArray -> TryDecodeLzma2Coder).
+  [Fact]
+  public void C10_Lzma2PipelineSite_HonoursLoweredCodecLimit()
+  {
+    const long dictBytes = 8L << 20; // 8 MiB dictionary
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildLzma2ArchiveWithDictionary(
+        unpackBytes: 256 * 1024, dictSize: (int)dictBytes);
+
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 20 }; // 1 MiB
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, lowered, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Site 5 (LZMA1 dictionary, in-memory pipeline DecodeFolderToArray -> TryDecodeLzmaCoder). Real
+  // LZMA1 folder (literal-only stream) with a 2 MiB dictionary: decodes Ok at Default, refused when
+  // the codec-buffer limit is lowered below the dictionary.
+  [Fact]
+  public void C10_Lzma1PipelineSite_HonoursLoweredCodecLimit()
+  {
+    const int dictBytes = 2 << 20; // 2 MiB dictionary: > lowered (1 MiB), <= Default (1 GiB)
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildLzma1Folder(plainLength: 256 * 1024, dictSize: dictBytes);
+
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 20 }; // 1 MiB
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, lowered, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Mandatory (section 3.4): sites 6/7 (BCJ2 producer dictionaries) reached THROUGH DecodeFolderToArray.
+  // A real BCJ2 folder (LZMA2 producers at 64 KiB) decodes Ok at Default and is refused when the
+  // codec-buffer limit is lowered below the producers' dictionary. This proves the caller's options
+  // actually reach the producer checks inside DecodeFolderToArray.
+  [Fact]
+  public void C10_Bcj2ProducerSite_HonoursLoweredCodecLimit_ThroughDecodeFolderToArray()
+  {
+    (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildBcj2Archive(256 * 1024);
+
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
+
+    SevenZipDecodeOptions lowered = new() { MaxCodecBufferBytes = 1 << 15 }; // 32 KiB < 64 KiB producers
+    SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, lowered, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
+  }
+
+  // Raised limit restores the refusal: on the garbage fixture (LZMA2 properties byte 37 => 1.5 GiB
+  // dictionary) Default refuses (NotSupported), while a raised limit (int.MaxValue, ~2 GiB) crosses
+  // the gate and the payload is rejected at the LZMA2 header (InvalidData) WITHOUT allocating a
+  // dictionary (the LZMA2 dictionary is lazy).
+  [Fact]
+  public void C10_RaisedCodecLimitRestoresRefusal()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 37); // 1.5 GiB dictionary
+    byte[] packed = Lzma2EndMarkerGarbage(); // valid LZMA2 end-marker: decodes to 0 bytes
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packed, declaredUnpackSize: 16UL);
+
+    SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, def);
+
+    SevenZipDecodeOptions raised = new() { MaxCodecBufferBytes = int.MaxValue };
+    SevenZipFolderDecodeResult raisedResult = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, raised, out byte[] _);
+    Assert.Equal(SevenZipFolderDecodeResult.InvalidData, raisedResult);
+  }
+
+  // Representability guard is independent of the option: with the largest settable limit
+  // (int.MaxValue), a dictionary >= 2 GiB (properties byte 38) is still refused (NotSupported) by the
+  // `dictionarySize > int.MaxValue` guard, which fires before the codec-buffer check.
+  [Fact]
+  public void C10_RepresentabilityGuardStillRejects()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 38); // dictionary > int.MaxValue
+    byte[] packed = Lzma2InvalidHeaderGarbage(8);
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packed, declaredUnpackSize: 16UL);
+
+    SevenZipDecodeOptions raised = new() { MaxCodecBufferBytes = int.MaxValue };
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, raised, out byte[] _);
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  private static (SevenZipStreamsInfo StreamsInfo, byte[] Packed) BuildLzma2ArchiveWithDictionary(
+      long unpackBytes, int dictSize)
+  {
+    byte[] plain = new byte[unpackBytes];
+    for (int i = 0; i < plain.Length; i++)
+      plain[i] = (byte)(i & 0xFF);
+
+    var options = new SevenZipCompressionOptions
+    {
+      Method = SevenZipWriterCompressionMethod.Lzma2,
+      Lzma2DictionarySize = dictSize,
+    };
+
+    Assert.Equal(SevenZipArchiveWriteResult.Ok,
+        SevenZipArchiveWriter.BuildArchive(
+            [new SevenZipArchiveWriterEntry("f.bin", plain)],
+            options, out byte[] archive));
+
+    var reader = new SevenZipArchiveReader();
+    Assert.Equal(SevenZipArchiveReadResult.Ok, reader.Read(archive, out _));
+    Assert.True(reader.Header.HasValue);
+    SevenZipHeader header = reader.Header.Value;
+    return (header.StreamsInfo, (byte[])reader.PackedStreams.ToArray());
+  }
+
+  private static (SevenZipStreamsInfo StreamsInfo, byte[] Packed) BuildPpmdArchive(long contentBytes)
+  {
+    byte[] plain = new byte[contentBytes];
+    for (int i = 0; i < plain.Length; i++)
+      plain[i] = (byte)(i & 0xFF);
+
+    Assert.Equal(SevenZipArchiveWriteResult.Ok,
+        SevenZipArchiveWriter.BuildArchive(
+            [new SevenZipArchiveWriterEntry("f.bin", plain)],
+            SevenZipWriterCompressionMethod.Ppmd, out byte[] archive));
+
+    var reader = new SevenZipArchiveReader();
+    Assert.Equal(SevenZipArchiveReadResult.Ok, reader.Read(archive, out _));
+    Assert.True(reader.Header.HasValue);
+    SevenZipHeader header = reader.Header.Value;
+    return (header.StreamsInfo, (byte[])reader.PackedStreams.ToArray());
+  }
+
+  private static (SevenZipStreamsInfo StreamsInfo, byte[] Packed) BuildLzma1Folder(int plainLength, int dictSize)
+  {
+    byte[] plain = new byte[plainLength];
+    for (int i = 0; i < plain.Length; i++)
+      plain[i] = (byte)(i * 17 + 3);
+
+    var lzmaProps = new LzmaProperties(Lc: 3, Lp: 0, Pb: 2);
+    byte[] packed = new LzmaEncoder(lzmaProps, dictSize).EncodeLiteralOnly(plain);
+
+    byte[] coderProps = new byte[5];
+    coderProps[0] = lzmaProps.ToByteOrThrow();
+    BinaryPrimitives.WriteUInt32LittleEndian(coderProps.AsSpan(1, 4), (uint)dictSize);
+
+    var coder = new SevenZipCoderInfo(
+        methodId: [0x03, 0x01, 0x01], // LZMA
+        properties: coderProps,
+        numInStreams: 1,
+        numOutStreams: 1);
+
+    return (CreateSingleCoderStreamsInfo(coder, packed, (ulong)plain.Length), packed);
+  }
+
+  private static SevenZipCoderInfo CreateLzma2CoderForRed(byte propertiesByte)
+  {
+    return new SevenZipCoderInfo(
+        methodId: [0x21], // LZMA2
+        properties: [propertiesByte],
+        numInStreams: 1,
+        numOutStreams: 1);
+  }
+
+  private static byte[] Lzma2InvalidHeaderGarbage(int length)
+  {
+    byte[] garbage = new byte[length];
+    if (garbage.Length > 0)
+      garbage[0] = 0x03;
+    return garbage;
+  }
+
+  // Valid LZMA2 end-of-stream marker (0x00). It decodes to 0 bytes, so the LZMA2 header rejects it
+  // for a non-zero declared unpack size (InvalidData) once the codec-buffer gate is crossed — WITHOUT
+  // allocating the (1.5 GiB) dictionary, which is lazy.
+  private static byte[] Lzma2EndMarkerGarbage()
+  {
+    return [0x00];
+  }
+
+  private static SevenZipStreamsInfo CreateSingleCoderStreamsInfo(
+      SevenZipCoderInfo coder,
+      ReadOnlySpan<byte> packed,
+      ulong declaredUnpackSize)
+  {
+    var packInfo = new SevenZipPackInfo(packPos: 0, packSizes: [(ulong)packed.Length]);
+    var folder = new SevenZipFolder(
+        Coders: [coder],
+        BindPairs: [],
+        PackedStreamIndices: [0],
+        NumInStreams: 1,
+        NumOutStreams: 1);
+    var unpackInfo = new SevenZipUnpackInfo(
+        folders: [folder],
+        folderUnpackSizes: [[declaredUnpackSize]]);
+    return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
   }
 
   private static SevenZipStreamsInfo CreateSingleAesCoderStreamsInfo(
