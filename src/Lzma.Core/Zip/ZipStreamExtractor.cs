@@ -44,10 +44,23 @@ public static class ZipStreamExtractor
       return ZipExtractResult.InvalidData;
 
     // Итог для процентов — суммарный распакованный размер (папки нулевые).
+    // SEC-010: записи могут прийти вручную собранными через публичный API, поэтому накопление
+    // контролируется: отрицательный размер и переполнение long дают InvalidData до начала
+    // извлечения. Без этой проверки сумма из двух long.MaxValue даёт -2 и уходит знаменателем
+    // в SevenZipProgress, а корректный отказ получается лишь случайно — за счёт best-effort
+    // проверки свободного места, которая пропускается на UNC и неготовых томах.
     long total = 0;
     for (int i = 0; i < entries.Count; i++)
-      if (!entries[i].IsDirectory)
-        total += entries[i].UncompressedSize;
+    {
+      if (entries[i].IsDirectory)
+        continue;
+
+      long size = entries[i].UncompressedSize;
+      if (size < 0 || total > long.MaxValue - size)
+        return ZipExtractResult.InvalidData;
+
+      total += size;
+    }
 
     // Накопленный распакованный объём (в «коробке», чтобы делегат мог его наращивать).
     long[] processed = [0];
@@ -176,12 +189,27 @@ public static class ZipStreamExtractor
 
     if (entry.Method == MethodDeflate)
     {
-      DeflateDecodeResult result = DeflateDecoder.Decode(compressed, file, deflate64: false, out long written);
+      // C7: второй путь вывода (шифрованный член) тоже ограничен поэлементным пределом. Раньше он
+      // писал прямо в file, минуя Crc32WriteStream, и сверял длину уже после полного декодирования.
+      // CRC здесь не сверяется (целостность даёт HMAC, а AE-2 хранит CRC=0), но обёртка его считает
+      // и не использует — это безвредно. Учёт прогресса теперь делает обёртка, поэтому ручной
+      // processed[0] += written и progress?.Report(...) убраны, иначе байты считались бы дважды.
+      var budget = new ExtractionBudget(entry.UncompressedSize, 1);
+      var counted = new Crc32WriteStream(file, progress, total, processed, budget);
+      DeflateDecodeResult result;
+      long written;
+      try
+      {
+        result = DeflateDecoder.Decode(compressed, counted, deflate64: false, out written);
+      }
+      catch (OutputLimitExceededException)
+      {
+        return ZipExtractResult.InvalidData;
+      }
+
       if (result != DeflateDecodeResult.Ok || written != entry.UncompressedSize)
         return ZipExtractResult.InvalidData;
 
-      processed[0] += written;
-      progress?.Report(new SevenZipProgress(processed[0], total));
       return ZipExtractResult.Ok;
     }
 
@@ -225,7 +253,9 @@ public static class ZipStreamExtractor
     // Потоковый ВХОД: читаем ровно CompressedSize байт прямо из архива (позиция уже на начале данных),
     // выход пишем через окно. Ни сжатые, ни распакованные данные целиком в памяти не держим → член
     // произвольного размера (кроме зашифрованного WinZip-AES — там предел 2 ГиБ, см. :146).
-    var crcStream = new Crc32WriteStream(file, progress, total, processed);
+    // C7: поэлементный предел — фактический вывод не может превысить заявленный размер элемента.
+    var budget = new ExtractionBudget(entry.UncompressedSize, 1);
+    var crcStream = new Crc32WriteStream(file, progress, total, processed, budget);
     DeflateDecodeResult result;
     long written;
     try
@@ -236,6 +266,11 @@ public static class ZipStreamExtractor
     {
       return ZipExtractResult.InvalidData;
     }
+    catch (OutputLimitExceededException)
+    {
+      // C7: вывод превысил заявленный размер — отказ, декодер прерван, лишнее на диск не попало.
+      return ZipExtractResult.InvalidData;
+    }
 
     if (result != DeflateDecodeResult.Ok || written != entry.UncompressedSize)
       return ZipExtractResult.InvalidData;
@@ -243,9 +278,16 @@ public static class ZipStreamExtractor
     return crcStream.CurrentCrc == entry.Crc ? ZipExtractResult.Ok : ZipExtractResult.InvalidData;
   }
 
+  // C7: фактический вывод элемента превысил заявленный размер. Исключение прерывает
+  // DeflateDecoder.Decode изнутри write-колбэка (иначе декодер продолжал бы жечь CPU после отказа)
+  // и перехватывается в InflateToFile/WriteEncryptedEntry с переводом в InvalidData.
+  // Тип приватный, наружу из публичного API не уходит.
+  private sealed class OutputLimitExceededException : Exception;
+
   // Write-through поток: считает CRC-32 записываемых байт, репортит прогресс и передаёт их дальше.
   private sealed class Crc32WriteStream(
-      Stream inner, IProgress<SevenZipProgress>? progress, long total, long[] processed) : Stream
+      Stream inner, IProgress<SevenZipProgress>? progress, long total, long[] processed,
+      ExtractionBudget budget) : Stream
   {
     private uint _state = Crc32.InitialState;
 
@@ -259,6 +301,11 @@ public static class ZipStreamExtractor
 
     public override void Write(byte[] buffer, int offset, int count)
     {
+      // C7: учёт «всё или ничего» ДО записи: чанк, превышающий остаток заявленного размера,
+      // отклоняется целиком, поэтому на диск не попадает больше заявленного.
+      if (!budget.TryWrite(count))
+        throw new OutputLimitExceededException();
+
       _state = Crc32.Update(_state, buffer.AsSpan(offset, count));
       inner.Write(buffer, offset, count);
       Report(count);
@@ -266,6 +313,10 @@ public static class ZipStreamExtractor
 
     public override void Write(ReadOnlySpan<byte> buffer)
     {
+      // C7: тот же учёт «всё или ничего» для overload по Span.
+      if (!budget.TryWrite(buffer.Length))
+        throw new OutputLimitExceededException();
+
       _state = Crc32.Update(_state, buffer);
       inner.Write(buffer);
       Report(buffer.Length);

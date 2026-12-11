@@ -85,6 +85,15 @@ public static class SevenZipFolderDecoder
     if (TryGetSingleLzma2Coder(streamsInfo, packedStreams, folderIndex,
             out ReadOnlySpan<byte> packStream, out byte lzma2PropertiesByte))
     {
+      // RES-003: словарь LZMA2 выделяется целиком внутри кодека (Lzma2IncrementalDecoder →
+      // Lzma1.LzmaDecoder → LzmaDictionary._buffer = new byte[size]), поэтому размер, заданный
+      // байтом свойств, ограничивается политикой до входа в кодек. Если свойства не распознаны
+      // (TryDecodeDictionarySize вернул false), поведение не меняется — ошибку обработает
+      // прежний путь внутри кодека.
+      if (SevenZipLzma2Coder.TryDecodeDictionarySize(lzma2PropertiesByte, out uint streamDictSize)
+          && streamDictSize > SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options))
+        return SevenZipFolderDecodeResult.NotSupported;
+
       Lzma2DecodeResult r = Lzma2Decoder.DecodeToStream(
           packStream, lzma2PropertiesByte, output, out bytesWritten, out _, progress, token);
 
@@ -200,6 +209,11 @@ public static class SevenZipFolderDecoder
 
       if (!Lzma2Properties.TryParse(lzma2PropertiesByte, out Lzma2Properties properties))
         return SevenZipFolderDecodeResult.InvalidData;
+
+      // RES-003: тот же предел для потокового маршрута из архива-Stream. DictionarySize уже
+      // разобрана из байта свойств, поэтому повторно декодировать её не нужно.
+      if (properties.DictionarySize > SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options))
+        return SevenZipFolderDecodeResult.NotSupported;
 
       archive.Position = fileOffset;
 
@@ -406,8 +420,8 @@ public static class SevenZipFolderDecoder
     // RES-002: СУММА заявленных распакованных размеров потоков folder'а проверяется до любой
     // аллокации new byte[expectedUnpackSize] в кодеках; предел — от длины переданного
     // packed-слайса (в основном маршруте это packed-регион архива).
-    // new byte[expectedUnpackSize] в кодеках. Сумма считается с насыщением: элементы — ulong
-    // из недоверенного заголовка и могут превышать long.MaxValue.
+    // Сумма считается с насыщением: элементы — ulong из недоверенного заголовка и могут
+    // превышать long.MaxValue.
     long declaredUnpackTotal = 0;
     for (int i = 0; i < folderUnpackSizes.Length; i++)
     {
@@ -417,7 +431,7 @@ public static class SevenZipFolderDecoder
         : declaredUnpackTotal + (long)size;
     }
 
-    if (declaredUnpackTotal > SevenZipMemoryPolicy.GetMaxUnpackBytes(packedStreams.Length))
+    if (declaredUnpackTotal > SevenZipMemoryPolicy.ResolveMaxUnpackBytes(packedStreams.Length, options))
       return SevenZipFolderDecodeResult.NotSupported;
 
     // BCJ2 — multi-stream coder, обрабатываем отдельной веткой (не линейный конвейер 1in/1out).
@@ -437,6 +451,7 @@ public static class SevenZipFolderDecoder
         streamsInfo,
         packedStreams,
         folderIndex,
+        options,
         out byte[][] inputs);
 
       if (rInputs != SevenZipFolderDecodeResult.Ok)
@@ -606,14 +621,16 @@ public static class SevenZipFolderDecoder
         return TryDecodeBcjCoder(coder, input, expectedUnpackSize, SevenZipBcjFilters.Arm64DecodeInPlace, out decoded);
 
       if (IsSingleByteMethodId(coder.MethodId, _methodIdLzma2))
-        return TryDecodeLzma2Coder(coder, input, expectedUnpackSize, out decoded, progress, token);
+        return TryDecodeLzma2Coder(coder, input, expectedUnpackSize, SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options),
+            out decoded, progress, token);
 
       // LZMA (7z) method id = { 03 01 01 }.
       if (coder.MethodId.Length == 3 &&
           coder.MethodId[0] == 0x03 &&
           coder.MethodId[1] == 0x01 &&
           coder.MethodId[2] == 0x01)
-        return TryDecodeLzmaCoder(coder, input, expectedUnpackSize, out decoded);
+        return TryDecodeLzmaCoder(coder, input, expectedUnpackSize, SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options),
+            out decoded);
 
       if (IsBZip2MethodId(coder.MethodId))
         return TryDecodeBZip2Coder(input, expectedUnpackSize, out decoded);
@@ -623,7 +640,8 @@ public static class SevenZipFolderDecoder
           coder.MethodId[0] == 0x03 &&
           coder.MethodId[1] == 0x04 &&
           coder.MethodId[2] == 0x01)
-        return TryDecodePpmdCoder(coder, input, expectedUnpackSize, out decoded);
+        return TryDecodePpmdCoder(coder, input, expectedUnpackSize, SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options),
+            out decoded);
 
       if (IsDeflateMethodId(coder.MethodId))
         return TryDecodeDeflateCoder(input, expectedUnpackSize, out decoded);
@@ -741,7 +759,9 @@ public static class SevenZipFolderDecoder
   {
     decoded = [];
 
-    BZip2DecodeResult result = BZip2Decoder.Decode(input, out byte[] output);
+    // SEC-012b: фактический вывод ограничен заявленным размером. Заявленный размер уже ограничен
+    // политикой RES-002 (проверка выше по потоку), поэтому предел представим и безопасен.
+    BZip2DecodeResult result = BZip2Decoder.DecodeBounded(input, expectedUnpackSize, out byte[] output);
 
     if (result == BZip2DecodeResult.NotSupported)
       return SevenZipFolderDecodeResult.NotSupported;
@@ -761,6 +781,7 @@ public static class SevenZipFolderDecoder
       SevenZipCoderInfo coder,
       ReadOnlySpan<byte> input,
       int expectedUnpackSize,
+      long maxCodecBufferBytes,
       out byte[] decoded)
   {
     decoded = [];
@@ -770,6 +791,12 @@ public static class SevenZipFolderDecoder
 
     int order = coder.Properties[0];
     uint memSize = BinaryPrimitives.ReadUInt32LittleEndian(coder.Properties.AsSpan(1, 4));
+
+    // RES-003: memSize приходит из свойства кодека в недоверенном заголовке, wire-границы формата
+    // допускают до ~4 ГиБ, а Ppmd7Model выделяет _alignOffset + memSize сразу, до чтения данных.
+    // Предел политики проверяется здесь, а не в кодеке: кодеки и их тесты остаются без изменений.
+    if (memSize > maxCodecBufferBytes)
+      return SevenZipFolderDecodeResult.NotSupported;
 
     byte[] output = new byte[expectedUnpackSize];
 
@@ -984,6 +1011,7 @@ public static class SevenZipFolderDecoder
       SevenZipCoderInfo coder,
       ReadOnlySpan<byte> input,
       int expectedUnpackSize,
+      long maxCodecBufferBytes,
       out byte[] decoded,
       IProgress<LzmaProgress>? progress = null,
       System.Threading.CancellationToken token = default)
@@ -1002,9 +1030,17 @@ public static class SevenZipFolderDecoder
     if (dictionarySize > int.MaxValue)
       return SevenZipFolderDecodeResult.NotSupported;
 
-    Lzma2DecodeResult lzma2Result = Lzma2Decoder.DecodeToArray(
+    // RES-003: предел буфера кодека (словарь LZMA2) — до входа в кодек. Существующий guard
+    // «> int.MaxValue» сохранён: он отвечает за представимость значения, а не за политику.
+    if (dictionarySize > maxCodecBufferBytes)
+      return SevenZipFolderDecodeResult.NotSupported;
+
+    // SEC-012: фактический вывод ограничен заявленным размером. Заявленный размер здесь уже
+    // ограничен политикой RES-002 (проверка выше по потоку), поэтому предел представим и безопасен.
+    Lzma2DecodeResult lzma2Result = Lzma2Decoder.DecodeToArrayBounded(
       input: input,
       dictionaryProp: lzma2PropertiesByte,
+      maxOutputBytes: expectedUnpackSize,
       output: out decoded,
       bytesConsumed: out int lzma2BytesConsumed,
       progress: progress,
@@ -1018,6 +1054,15 @@ public static class SevenZipFolderDecoder
 
     if (lzma2Result == Lzma2DecodeResult.InvalidData)
     {
+      decoded = [];
+      return SevenZipFolderDecodeResult.InvalidData;
+    }
+
+    if (lzma2Result == Lzma2DecodeResult.NeedMoreOutput)
+    {
+      // SEC-012: фактический вывод больше заявленного — это повреждённый или враждебный архив.
+      // Без этой ветки случай expectedUnpackSize == 0 прошёл бы дальше: decoded пуст, сравнение
+      // длины совпало бы, и folder был бы принят как корректный.
       decoded = [];
       return SevenZipFolderDecodeResult.InvalidData;
     }
@@ -1059,6 +1104,7 @@ public static class SevenZipFolderDecoder
       SevenZipCoderInfo coder,
       ReadOnlySpan<byte> input,
       int expectedUnpackSize,
+      long maxCodecBufferBytes,
       out byte[] decoded)
   {
     decoded = [];
@@ -1075,6 +1121,11 @@ public static class SevenZipFolderDecoder
       return SevenZipFolderDecodeResult.InvalidData;
 
     if (dictU32 > int.MaxValue)
+      return SevenZipFolderDecodeResult.NotSupported;
+
+    // RES-003: словарь LZMA выделяется целиком (LzmaDictionary._buffer = new byte[size]),
+    // поэтому значение из свойства кодека ограничивается политикой до создания декодера.
+    if (dictU32 > maxCodecBufferBytes)
       return SevenZipFolderDecodeResult.NotSupported;
 
     int dictSize = (int)dictU32;
@@ -1376,14 +1427,25 @@ public static class SevenZipFolderDecoder
       => SevenZipBcj2Decoder.DecodeToArray(buf0, buf1, buf2, buf3, outSize, out output);
 
   public static SevenZipFolderDecodeResult TryDecodeBcj2InputStreamsToArrays(
-  SevenZipStreamsInfo streamsInfo,
-  ReadOnlySpan<byte> packedStreams,
-  int folderIndex,
-  out byte[][] decodedInputStreams)
+      SevenZipStreamsInfo streamsInfo,
+      ReadOnlySpan<byte> packedStreams,
+      int folderIndex,
+      out byte[][] decodedInputStreams)
+    => TryDecodeBcj2InputStreamsToArrays(streamsInfo, packedStreams, folderIndex,
+        SevenZipDecodeOptions.Default, out decodedInputStreams);
+
+  public static SevenZipFolderDecodeResult TryDecodeBcj2InputStreamsToArrays(
+      SevenZipStreamsInfo streamsInfo,
+      ReadOnlySpan<byte> packedStreams,
+      int folderIndex,
+      SevenZipDecodeOptions options,
+      out byte[][] decodedInputStreams)
   {
     decodedInputStreams = [];
 
     ArgumentNullException.ThrowIfNull(streamsInfo);
+
+    ArgumentNullException.ThrowIfNull(options);
 
     if (streamsInfo.PackInfo is not { })
       return SevenZipFolderDecodeResult.InvalidData;
@@ -1404,8 +1466,8 @@ public static class SevenZipFolderDecoder
     // RES-002: СУММА заявленных распакованных размеров потоков folder'а проверяется до любой
     // аллокации new byte[expectedUnpackSize] в кодеках; предел — от длины переданного
     // packed-слайса (в основном маршруте это packed-регион архива).
-    // new byte[expectedUnpackSize] в кодеках. Сумма считается с насыщением: элементы — ulong
-    // из недоверенного заголовка и могут превышать long.MaxValue.
+    // Сумма считается с насыщением: элементы — ulong из недоверенного заголовка и могут
+    // превышать long.MaxValue.
     long declaredUnpackTotal = 0;
     for (int i = 0; i < folderUnpackSizes.Length; i++)
     {
@@ -1415,7 +1477,7 @@ public static class SevenZipFolderDecoder
         : declaredUnpackTotal + (long)size;
     }
 
-    if (declaredUnpackTotal > SevenZipMemoryPolicy.GetMaxUnpackBytes(packedStreams.Length))
+    if (declaredUnpackTotal > SevenZipMemoryPolicy.ResolveMaxUnpackBytes(packedStreams.Length, options))
       return SevenZipFolderDecodeResult.NotSupported;
 
     SevenZipFolder folder = unpackInfo.Folders[folderIndex];
@@ -1644,9 +1706,16 @@ public static class SevenZipFolderDecoder
         if (dictionarySize > int.MaxValue)
           return SevenZipFolderDecodeResult.NotSupported;
 
-        Lzma2DecodeResult lzma2Result = Lzma2Decoder.DecodeToArray(
+        // RES-003: предел буфера кодека (словарь LZMA2) — до входа в кодек. Существующий guard
+        // «> int.MaxValue» сохранён: он отвечает за представимость значения, а не за политику.
+        if (dictionarySize > SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options))
+          return SevenZipFolderDecodeResult.NotSupported;
+
+        // SEC-012: фактический вывод ограничен заявленным размером продюсера.
+        Lzma2DecodeResult lzma2Result = Lzma2Decoder.DecodeToArrayBounded(
           input: src,
           dictionaryProp: lzma2PropertiesByte,
+          maxOutputBytes: expectedSize,
           output: out decoded,
           bytesConsumed: out int bytesConsumed);
 
@@ -1654,6 +1723,9 @@ public static class SevenZipFolderDecoder
           return SevenZipFolderDecodeResult.NotSupported;
 
         if (lzma2Result == Lzma2DecodeResult.InvalidData)
+          return SevenZipFolderDecodeResult.InvalidData;
+
+        if (lzma2Result == Lzma2DecodeResult.NeedMoreOutput)
           return SevenZipFolderDecodeResult.InvalidData;
 
         if (decoded.Length != expectedSize)
@@ -1691,6 +1763,11 @@ public static class SevenZipFolderDecoder
           return SevenZipFolderDecodeResult.InvalidData;
 
         if (dictU32 > int.MaxValue)
+          return SevenZipFolderDecodeResult.NotSupported;
+
+        // RES-003: словарь LZMA выделяется целиком (LzmaDictionary._buffer = new byte[size]),
+        // поэтому значение из свойства кодека ограничивается политикой до создания декодера.
+        if (dictU32 > SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options))
           return SevenZipFolderDecodeResult.NotSupported;
 
         decoded = new byte[expectedSize];

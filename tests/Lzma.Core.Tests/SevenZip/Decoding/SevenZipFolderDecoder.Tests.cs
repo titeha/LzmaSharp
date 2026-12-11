@@ -1235,6 +1235,215 @@ public class SevenZipFolderDecoderTests
       $"дельта аллокаций {delta} байт — ожидается меньше 1 МиБ после правки");
   }
 
+  // ----- RES-003: предела размера буфера кодека (C5a) -----
+
+  [Fact]
+  public void C5A_Unit_MaxCodecBufferBytes_IsOneGiB()
+  {
+    // Фиксирует утверждённое владельцем значение 2026-10-27, чтобы его изменение было видно в диффе.
+    Assert.Equal(1L << 30, SevenZipMemoryPolicy.MaxCodecBufferBytes);
+  }
+
+  private static SevenZipCoderInfo CreatePpmdCoderForRed(uint memSize)
+  {
+    // Свойства PPMd — 5 байт: [0] = order (2..64, чтобы пройти wire-проверку order),
+    // [1..4] = memSize (UInt32 LE). Пacked-данные не нужны: аллокация модели происходит
+    // до чтения данных, а декод короткого потока вернет не Ok.
+    byte[] coderProps = new byte[5];
+    coderProps[0] = 2; // order
+    BinaryPrimitives.WriteUInt32LittleEndian(coderProps.AsSpan(1, 4), memSize);
+
+    return new SevenZipCoderInfo(
+      methodId: [0x03, 0x04, 0x01], // PPMd
+      properties: coderProps,
+      numInStreams: 1,
+      numOutStreams: 1);
+  }
+
+  private static SevenZipCoderInfo CreateLzma1CoderForRedDict(uint dictSize)
+  {
+    // Свойства LZMA — 5 байт: [0] = lc/lp/pb (проверяется TryParse), [1..4] = dictionarySize LE.
+    // Пacked-данные произвольные: аллокация словаря происходит до чтения данных.
+    byte[] coderProps = new byte[5];
+    byte lzmaPropsByte = new LzmaProperties(Lc: 3, Lp: 0, Pb: 2).ToByteOrThrow();
+    coderProps[0] = lzmaPropsByte;
+    BinaryPrimitives.WriteUInt32LittleEndian(coderProps.AsSpan(1, 4), dictSize);
+
+    return new SevenZipCoderInfo(
+      methodId: [0x03, 0x01, 0x01], // LZMA
+      properties: coderProps,
+      numInStreams: 1,
+      numOutStreams: 1);
+  }
+
+  private static SevenZipFolderDecodeResult DecodeSingleCoderFolderRed(
+      SevenZipCoderInfo coder,
+      ulong declaredUnpackSize)
+  {
+    byte[] packedStreams = [0x01, 0x02, 0x03, 0x04, 0x05];
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(coder, packedStreams, declaredUnpackSize);
+
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packedStreams, 0, SevenZipDecodeOptions.Default, out byte[] _);
+
+    return result;
+  }
+
+  [Fact]
+  public void C5A_RED_Ppmd_MemSizeOverOneGiB_ReturnsNotSupportedWithoutAllocating()
+  {
+    // memSize = 1 ГиБ + 1: выше предела политики, ниже int.MaxValue, входит в wire-границы
+    // [2048 .. 4294967259]. До правки Ppmd7Model выделяет _alignOffset + memSize (~1 ГиБ) до
+    // чтения данных → дельта аллокаций велика либо OutOfMemoryException. После правки —
+    // NotSupported и дельта < 1 МиБ.
+    const uint memSize = 1073741825; // (1L << 30) + 1
+
+    SevenZipCoderInfo coder = CreatePpmdCoderForRed(memSize);
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderRed(coder, declaredUnpackSize: 16);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+    long delta = after - before;
+
+    Assert.True(
+      result == SevenZipFolderDecodeResult.NotSupported,
+      $"[RED до правки] результат {result}, дельта аллокаций {delta} байт (модель PPMd выделена до чтения данных)");
+    Assert.True(
+      delta < 1_048_576,
+      $"дельта аллокаций {delta} байт — меньше 1 МиБ после правки");
+  }
+
+  [Fact]
+  public void C5A_RED_Lzma1_DictionaryOverOneGiB_ReturnsNotSupportedWithoutAllocating()
+  {
+    // dictionarySize = 1 ГиБ + 1: выше предела политики, ниже int.MaxValue. До правки
+    // LzmaDictionary выделяет _buffer = new byte[size] (~1 ГиБ) до чтения данных → дельта
+    // аллокаций велика либо OutOfMemoryException. После правки — NotSupported и дельта < 1 МиБ.
+    const uint dictSize = 1073741825; // (1L << 30) + 1
+
+    SevenZipCoderInfo coder = CreateLzma1CoderForRedDict(dictSize);
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderRed(coder, declaredUnpackSize: 16);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+    long delta = after - before;
+
+    Assert.True(
+      result == SevenZipFolderDecodeResult.NotSupported,
+      $"[RED до правки] результат {result}, дельта аллокаций {delta} байт (словарь LZMA выделен до чтения данных)");
+    Assert.True(
+      delta < 1_048_576,
+      $"дельта аллокаций {delta} байт — меньше 1 МиБ после правки");
+  }
+
+  // HeavyAlloc: this boundary test really allocates ~1 GiB (PPMd model). The trait lets CI
+  // exclude it with --filter "Category!=HeavyAlloc"; it still runs by default so coverage is
+  // not lost.
+  [Trait("Category", "HeavyAlloc")]
+  [Fact]
+  public void C5A_Boundary_Ppmd_MemSizeExactlyOneGiB_IsNotRejectedByLimit()
+  {
+    // memSize ровно 1 ГиБ: предел «не больше» → проверка RES-003 не срабатывает. Фактический
+    // результат декода может быть любым другим (данные не декодируются). Тест выделяет ~1 ГиБ,
+    // поэтому запускать точечно (см. требования безопасности отчёта).
+    const uint memSize = (uint)(1L << 30);
+
+    SevenZipCoderInfo coder = CreatePpmdCoderForRed(memSize);
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderRed(coder, declaredUnpackSize: 16);
+
+    Assert.NotEqual(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  [Trait("Category", "HeavyAlloc")]
+  [Fact]
+  public void C5A_Boundary_Lzma1_DictionaryExactlyOneGiB_IsNotRejectedByLimit()
+  {
+    // dictionarySize ровно 1 ГиБ: предел «не больше» → проверка RES-003 не срабатывает. Фактический
+    // результат декода может быть любым другим. Тест выделяет ~1 ГиБ, поэтому запускать точечно.
+    const uint dictSize = (uint)(1L << 30);
+
+    SevenZipCoderInfo coder = CreateLzma1CoderForRedDict(dictSize);
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderRed(coder, declaredUnpackSize: 16);
+
+    Assert.NotEqual(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  [Fact]
+  public void C5A_Bcj2_LzmaProducer_DictionaryOverOneGiB_ReturnsNotSupportedWithoutAllocating()
+  {
+    // RES-003 точка §4.4: продюсер LZMA1 внутри BCJ2. Словарь выделяется целиком до чтения данных,
+    // поэтому после правки — NotSupported и дельта аллокаций < 1 МиБ. Тест выделяет ~1 ГиБ только
+    // если проверка не сработала, поэтому запускать точечно (см. требования безопасности отчёта).
+    const uint dictSize = 1073741825; // (1L << 30) + 1
+
+    SevenZipStreamsInfo streamsInfo = CreateBcj2FolderWithLzmaProducer(dictSize);
+    byte[] packedStreams =
+    [
+      0xC0, 0xC1, 0xC2, // ord0 -> CopyC.in (global in=6)
+      0xD0, 0xD1,       // ord1 -> raw BCJ2 slot1 (global in=2)
+      0xB0,             // ord2 -> CopyB.in (global in=0)
+      0xA0, 0xA1, 0xA2, 0xA3, // ord3 -> producer slot0 .in (global in=5)
+    ];
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
+        streamsInfo, packedStreams, 0, out byte[][] _);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+    long delta = after - before;
+
+    Assert.True(
+      result == SevenZipFolderDecodeResult.NotSupported,
+      $"результат {result}, дельта аллокаций {delta} байт — ожидается NotSupported без аллокации словаря");
+    Assert.True(
+      delta < 1_048_576,
+      $"дельта аллокаций {delta} байт — меньше 1 МиБ");
+  }
+
+  private static SevenZipCoderInfo CreateLzmaProducerCoderForRed(uint dictSize)
+  {
+    byte[] coderProps = new byte[5];
+    coderProps[0] = new LzmaProperties(Lc: 3, Lp: 0, Pb: 2).ToByteOrThrow();
+    BinaryPrimitives.WriteUInt32LittleEndian(coderProps.AsSpan(1, 4), dictSize);
+    return new SevenZipCoderInfo(
+      methodId: [0x03, 0x01, 0x01], // LZMA
+      properties: coderProps,
+      numInStreams: 1,
+      numOutStreams: 1);
+  }
+
+  private static SevenZipStreamsInfo CreateBcj2FolderWithLzmaProducer(uint slot0DictSize)
+  {
+    // Глобальные inIndex: CopyB=0, BCJ2=1..4, slot0 producer=5, CopyC=6. outIndex: CopyB=0, BCJ2=1,
+    // slot0 producer=2, CopyC=3. Повторяет шаблон построения folder'а для продюсеров BCJ2.
+    var folder = new SevenZipFolder(
+      Coders:
+      [
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyB
+        new SevenZipCoderInfo([0x1B], [], 4, 1), // BCJ2
+        CreateLzmaProducerCoderForRed(slot0DictSize), // producer slot0
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyC
+      ],
+      BindPairs:
+      [
+        new SevenZipBindPair(InIndex: 1, OutIndex: 2), // BCJ2 slot0 <- producer.out2
+        new SevenZipBindPair(InIndex: 3, OutIndex: 3), // BCJ2 slot2 <- CopyC.out3
+        new SevenZipBindPair(InIndex: 4, OutIndex: 0), // BCJ2 slot3 <- CopyB.out0
+      ],
+      PackedStreamIndices: [6UL, 2UL, 0UL, 5UL],
+      NumInStreams: 7,
+      NumOutStreams: 4);
+
+    var packInfo = new SevenZipPackInfo(packPos: 0, packSizes: [3UL, 2UL, 1UL, 4UL]);
+    var unpackInfo = new SevenZipUnpackInfo(
+      folders: [folder],
+      folderUnpackSizes:
+      [
+        [1UL, 123UL, 4UL, 3UL]
+      ]);
+
+    return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
+  }
+
   private static SevenZipCoderInfo CreateCopyCoder()
   {
     return new SevenZipCoderInfo(
@@ -1759,5 +1968,336 @@ public class SevenZipFolderDecoderTests
         folders: [folder],
         folderUnpackSizes: [[1UL, 123UL, 4UL, 3UL]]);
     return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
+  }
+
+  // ----- RES-003: предел словаря LZMA2 (C5b) -----
+
+  // Покрывает таблицу TryDecodeDictionarySize — на ней держится весь шаг: p=36 даёт ровно 1 ГиБ
+  // (наибольшее допустимое), p=37 — 1,5 ГиБ (первое значение выше предела политики, но ниже
+  // int.MaxValue, поэтому оно именно политически отклоняется, а не по представимости).
+  [Fact]
+  public void C5B_Unit_TryDecodeDictionarySize_Table()
+  {
+    // p = 36 → (2 | 0) << (18 + 11) = 2^29... проверка ниже фактическими числами.
+    Assert.True(SevenZipLzma2Coder.TryDecodeDictionarySize(36, out uint d36));
+    Assert.Equal(1073741824u, d36); // ровно 1 ГиБ
+
+    Assert.True(SevenZipLzma2Coder.TryDecodeDictionarySize(37, out uint d37));
+    Assert.Equal(1610612736u, d37); // 1,5 ГиБ — первое отклоняемое политикой
+
+    Assert.True(SevenZipLzma2Coder.TryDecodeDictionarySize(40, out uint d40));
+    Assert.Equal(0xFFFFFFFFu, d40);
+
+    Assert.False(SevenZipLzma2Coder.TryDecodeDictionarySize(41, out _));
+  }
+
+  // Мусор, отваливающийся на парсинге заголовка LZMA2 (первый байт 0x03..0x7F — неиспользуемый
+  // диапазон), без выделения словаря. Нужен, чтобы RED доказывался сменой кода отказа, а не
+  // наблюдением аллокации (аллокация LZMA2 ленива — при первом чанке данных).
+  private static byte[] Lzma2InvalidHeaderGarbage(int length)
+  {
+    byte[] garbage = new byte[length];
+    if (garbage.Length > 0)
+      garbage[0] = 0x03;
+    return garbage;
+  }
+
+  // Свойства LZMA2 — ОДИН байт (в отличие от пяти байт LZMA1). propertiesByte = 37 => 1,5 ГиБ.
+  private static SevenZipCoderInfo CreateLzma2CoderForRed(byte propertiesByte)
+  {
+    return new SevenZipCoderInfo(
+      methodId: [0x21], // LZMA2
+      properties: [propertiesByte],
+      numInStreams: 1,
+      numOutStreams: 1);
+  }
+
+  // RED №1 (§4.3, in-memory конвейер DecodeFolderToArray). До правки — InvalidData (мусор на
+  // заголовке), после правки — NotSupported (словарь 1,5 ГиБ > предела политики до входа в кодекс).
+  [Fact]
+  public void C5B_RED_InMemory_Lzma2Dictionary1_5GiB_ReturnsNotSupported()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 37);
+    byte[] packedStreams = Lzma2InvalidHeaderGarbage(8);
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packedStreams, declaredUnpackSize: 16UL);
+
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packedStreams, 0, SevenZipDecodeOptions.Default, out byte[] _);
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  // RED №2 (§4.1, быстрый потоковый путь DecodeFolderToStream для одиночного LZMA2-folder).
+  [Fact]
+  public void C5B_RED_FastStream_Lzma2Dictionary1_5GiB_ReturnsNotSupported()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 37);
+    byte[] packedStreams = Lzma2InvalidHeaderGarbage(8);
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packedStreams, declaredUnpackSize: 16UL);
+
+    using var output = new MemoryStream();
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToStream(
+        streamsInfo, packedStreams, 0, SevenZipDecodeOptions.Default, output, out long _);
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  // RED №3 (§4.2, потоковый декод из архива-Stream). Архив-поток — тот же мусор, packStart/packSize
+  // указывают на него (образец — существующие тесты DecodeFolderStreamToStream).
+  [Fact]
+  public void C5B_RedStreamFromArchive_Lzma2Dictionary1_5GiB_ReturnsNotSupported()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 37);
+    byte[] packed = Lzma2InvalidHeaderGarbage(8);
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packed, declaredUnpackSize: 16UL);
+
+    using var archive = new MemoryStream(packed);
+    using var output = new MemoryStream();
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderStreamToStream(
+        streamsInfo, archive, packedBaseOffset: 0, folderIndex: 0, SevenZipDecodeOptions.Default,
+        output, out long _);
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  // Продюсер LZMA2 внутри BCJ2 (пункт «продюсер BCJ2» в задании). Аналог CreateBcj2FolderWithLzmaProducer,
+  // но producer-кодер — LZMA2 с однобайтовым свойствами. producer (coder index 2) отдаётся на slot0 BCJ2.
+  private static SevenZipStreamsInfo CreateBcj2FolderWithLzma2Producer(byte propertiesByte)
+  {
+    var folder = new SevenZipFolder(
+      Coders:
+      [
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyB
+        new SevenZipCoderInfo([0x1B], [], 4, 1), // BCJ2
+        new SevenZipCoderInfo([0x21], [propertiesByte], 1, 1), // producer slot0 (LZMA2)
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyC
+      ],
+      BindPairs:
+      [
+        new SevenZipBindPair(InIndex: 1, OutIndex: 2), // BCJ2 slot0 <- producer.out2
+        new SevenZipBindPair(InIndex: 3, OutIndex: 3), // BCJ2 slot2 <- CopyC.out3
+        new SevenZipBindPair(InIndex: 4, OutIndex: 0), // BCJ2 slot3 <- CopyB.out0
+      ],
+      PackedStreamIndices: [6UL, 2UL, 0UL, 5UL],
+      NumInStreams: 7,
+      NumOutStreams: 4);
+
+    var packInfo = new SevenZipPackInfo(packPos: 0, packSizes: [3UL, 2UL, 1UL, 4UL]);
+    var unpackInfo = new SevenZipUnpackInfo(
+      folders: [folder],
+      folderUnpackSizes:
+      [
+        [1UL, 123UL, 4UL, 3UL]
+      ]);
+
+    return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
+  }
+
+  // OVERLOAD for MINOR-2: lets the caller set the producer's packed length and its declared output
+  // size. folderUnpackSizes[2] is the LZMA2 producer's own out-stream, so producerDeclaredSize
+  // becomes expectedSize in the bounded call. Only those two values differ from the single-parameter
+  // helper; the producer slice stays at offset 6 because the first three pack sizes stay 3, 2, 1.
+  private static SevenZipStreamsInfo CreateBcj2FolderWithLzma2Producer(
+      byte propertiesByte, byte[] producerPacked, int producerDeclaredSize)
+  {
+    var folder = new SevenZipFolder(
+      Coders:
+      [
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyB
+        new SevenZipCoderInfo([0x1B], [], 4, 1), // BCJ2
+        new SevenZipCoderInfo([0x21], [propertiesByte], 1, 1), // producer slot0 (LZMA2)
+        new SevenZipCoderInfo([0x00], [], 1, 1), // CopyC
+      ],
+      BindPairs:
+      [
+        new SevenZipBindPair(InIndex: 1, OutIndex: 2), // BCJ2 slot0 <- producer.out2
+        new SevenZipBindPair(InIndex: 3, OutIndex: 3), // BCJ2 slot2 <- CopyC.out3
+        new SevenZipBindPair(InIndex: 4, OutIndex: 0), // BCJ2 slot3 <- CopyB.out0
+      ],
+      PackedStreamIndices: [6UL, 2UL, 0UL, 5UL],
+      NumInStreams: 7,
+      NumOutStreams: 4);
+
+    var packInfo = new SevenZipPackInfo(packPos: 0, packSizes: [3UL, 2UL, 1UL, (ulong)producerPacked.Length]);
+    var unpackInfo = new SevenZipUnpackInfo(
+      folders: [folder],
+      folderUnpackSizes:
+      [
+        [1UL, 123UL, (ulong)producerDeclaredSize, 3UL]
+      ]);
+
+    return new SevenZipStreamsInfo(packInfo: packInfo, unpackInfo: unpackInfo, subStreamsInfo: null);
+  }
+
+  // RED №4 (продюсер LZMA2 внутри BCJ2). packed-регион 10 байт, producer-срез лежит по смещению 6,
+  // поэтому packed[6] = 0x03 (валидный заголовок ломается на парсинге, без аллокации словаря).
+  [Fact]
+  public void C5B_RED_Bcj2Lzma2Producer_Lzma2Dictionary1_5GiB_ReturnsNotSupported()
+  {
+    SevenZipStreamsInfo streamsInfo = CreateBcj2FolderWithLzma2Producer(propertiesByte: 37);
+
+    byte[] packedStreams = new byte[10];
+    packedStreams[6] = 0x03; // срез producer-кодера (slot0) начинается со смещения 6
+
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
+        streamsInfo, packedStreams, 0, out byte[][] _);
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  // Граничный тест (§5.3): propertiesByte = 36 => ровно 1 ГиБ. Предел строгий «>», поэтому на
+  // границе отклонения не происходит — фактический код не NotSupported (на мусоре — InvalidData).
+  [Trait("Category", "HeavyAlloc")]
+  [Fact]
+  public void C5B_Boundary_Lzma2DictionaryExactly1GiB_IsNotRejectedByLimit()
+  {
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(propertiesByte: 36);
+    byte[] packedStreams = Lzma2InvalidHeaderGarbage(8);
+    SevenZipStreamsInfo streamsInfo = CreateSingleCoderStreamsInfo(
+        coder, packedStreams, declaredUnpackSize: 16UL);
+
+    SevenZipFolderDecodeResult result = SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packedStreams, 0, SevenZipDecodeOptions.Default, out byte[] _);
+
+    Assert.NotEqual(SevenZipFolderDecodeResult.NotSupported, result);
+  }
+
+  // ============================================================
+  // SEC-012a: фактический вывод LZMA2 in-memory маршрута ограничен заявленным размером.
+  // ============================================================
+
+  // §5.1 (главный RED): in-memory конвейер DecodeFolderToArray → TryDecodeLzma2Coder.
+  // Настоящий LZMA2-поток (Lzma2CopyEncoder) распаковывается в N = 2 МиБ нулей, но в метаданных
+  // folder'а заявлено 16 байт. Код результата НЕ меняется: до правки декод идёт до сверки длины и
+  // тоже даёт InvalidData, поэтому красный статус до правки обеспечивается УТВЕРЖДЕНИЕМ ПРО ДЕЛЬТУ
+  // аллокаций (мегабайты до правки), а не кодом отказа. После правки предел = 16 останавливает рост
+  // выхода сразу: NeedMoreOutput → InvalidData, выход не материализуется, дельта < 1 МиБ
+  // (буфер словаря 4 КиБ + служебные объекты).
+  [Fact]
+  public void SEC012A_RED_InMemory_Lzma2ActualGreaterThanDeclared_InvalidDataWithBoundedAllocation()
+  {
+    const int declaredUnpack = 16;
+    const int actualOutput = 2 << 20; // 2 МиБ фактического вывода (нули → быстрое копирование).
+
+    byte[] plain = new byte[actualOutput];
+    byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
+
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(lzma2PropertiesByte);
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderToArray(
+        coder, packed, declaredUnpack, out byte[] decoded);
+    long after = GC.GetAllocatedBytesForCurrentThread();
+    long delta = after - before;
+
+    Assert.Equal(SevenZipFolderDecodeResult.InvalidData, result);
+    Assert.Empty(decoded);
+    Assert.True(
+      delta < 1_048_576,
+      $"дельта аллокаций {delta} байт — ожидается меньше 1 МиБ после правки (предел = {declaredUnpack})");
+  }
+
+  // MINOR-1: declared size 0 while the stream legitimately decodes to 512 bytes. The payload is
+  // all zeros, so the packed tail is all zeros and the zero-tail allowance
+  // (SevenZipFolderDecoder.cs:1070-1081) would accept the folder: only the NeedMoreOutput branch
+  // (SevenZipFolderDecoder.cs:1055) rejects it. Verified by the team lead: with that branch removed
+  // this test fails with Actual: Ok, so the assertion is load-bearing.
+  [Fact]
+  public void SEC012A_DeclaredZero_Lzma2HasRealData_ReturnsInvalidData()
+  {
+    byte[] plain = new byte[512]; // all zeros -> packed tail is all zeros
+
+    byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
+
+    SevenZipCoderInfo coder = CreateLzma2CoderForRed(lzma2PropertiesByte);
+    SevenZipFolderDecodeResult result = DecodeSingleCoderFolderToArray(
+        coder, packed, expectedUnpackSize: 0, out byte[] decoded);
+
+    Assert.Equal(SevenZipFolderDecodeResult.InvalidData, result);
+    Assert.Empty(decoded);
+  }
+
+  // §5.3: прямая проверка внутреннего метода DecodeToArrayBounded на настоящем LZMA2-потоке
+  // (через InternalsVisibleTo). Три случая: предел меньше вывода → NeedMoreOutput без материализации;
+  // предел ровно равен выводу → Finished и полный выход (граница не откусывает последний байт);
+  // предел 0 на потоке из одного маркера конца → Finished и пустой выход.
+  [Fact]
+  public void SEC012A_Bounded_UnderDeclared_ReturnsNeedMoreOutputWithEmptyOutput()
+  {
+    byte[] plain = new byte[100_000]; // actual output = 100000 bytes
+    for (int i = 0; i < plain.Length; i++)
+      plain[i] = (byte)(i * 7 + 3);
+    byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
+
+    Lzma2DecodeResult result = Lzma2Decoder.DecodeToArrayBounded(
+        packed, lzma2PropertiesByte, maxOutputBytes: 16, out byte[] output, out int bytesConsumed);
+
+    Assert.Equal(Lzma2DecodeResult.NeedMoreOutput, result);
+    Assert.Empty(output);
+    // The first chunk header (and part of the payload) must be consumed before the limit refusal;
+    // bytesConsumed is bounded by [0, packed.Length] and does not measure any allocation.
+    Assert.True(bytesConsumed > 0, "the first chunk header must have been consumed before refusal");
+    Assert.InRange(bytesConsumed, 0, packed.Length);
+  }
+
+  [Fact]
+  public void SEC012A_Bounded_ExactlyDeclared_ReturnsFinishedWithFullOutput()
+  {
+    byte[] plain = new byte[100_000];
+    for (int i = 0; i < plain.Length; i++)
+      plain[i] = (byte)(i * 7 + 3);
+    byte[] packed = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte lzma2PropertiesByte);
+
+    Lzma2DecodeResult result = Lzma2Decoder.DecodeToArrayBounded(
+        packed, lzma2PropertiesByte, maxOutputBytes: plain.Length, out byte[] output, out int _);
+
+    Assert.Equal(Lzma2DecodeResult.Finished, result);
+    Assert.Equal(plain.Length, output.Length);
+    Assert.Equal(plain, output);
+  }
+
+  [Fact]
+  public void SEC012A_Bounded_ZeroDeclared_EndMarkerOnly_ReturnsFinishedWithEmptyOutput()
+  {
+    // Пустой ввод → Lzma2CopyEncoder пишет ровно один байт маркера конца (0x00).
+    byte[] packed = Lzma2CopyEncoder.Encode([], dictionarySize: 4096, out byte lzma2PropertiesByte);
+    Assert.Single(packed);
+    Assert.Equal(0x00, packed[0]);
+
+    Lzma2DecodeResult result = Lzma2Decoder.DecodeToArrayBounded(
+        packed, lzma2PropertiesByte, maxOutputBytes: 0, out byte[] output, out int _);
+
+    Assert.Equal(Lzma2DecodeResult.Finished, result);
+    Assert.Empty(output);
+  }
+
+  // §5.4 (MINOR-2): the BCJ2 producer limit path (SevenZipFolderDecoder.cs:1697-1710) has no test
+  // for the NeedMoreOutput -> InvalidData mapping. Both producer sizes below are rejected by that
+  // branch; with an all-zero payload the producer zero-tail allowance (:1718-1726) would otherwise
+  // accept the folder. The existing RES-003 BCJ2 test (above) is left untouched and stays green.
+  [Fact]
+  public void SEC012B_Bcj2Lzma2Producer_BoundedLimit_ReturnsInvalidData()
+  {
+    // Two sub-cases in one test, both via the producer route (TryDecodeBcj2InputStreamsToArrays).
+    foreach (int producerDeclaredSize in new[] { 16, 0 })
+    {
+      byte[] plain = new byte[4096]; // zeros -> cheap copy chunks
+      byte[] producer = Lzma2CopyEncoder.Encode(plain, dictionarySize: 4096, out byte props);
+
+      SevenZipStreamsInfo si =
+          CreateBcj2FolderWithLzma2Producer(props, producer, producerDeclaredSize);
+
+      byte[] packed = new byte[6 + producer.Length];
+      producer.CopyTo(packed.AsSpan(6)); // first three pack streams stay garbage
+
+      SevenZipFolderDecodeResult result = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
+          si, packed, 0, out byte[][] decodedInputStreams);
+
+      Assert.Equal(SevenZipFolderDecodeResult.InvalidData, result);
+      Assert.Empty(decodedInputStreams);
+    }
   }
 }

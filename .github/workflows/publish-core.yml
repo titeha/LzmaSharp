@@ -28,8 +28,10 @@ jobs:
           global-json-file: global.json
 
       # Публикуем ТОЛЬКО ядро — независимо от UI (core отдельный трек).
+      # HeavyAlloc исключён решением владельца 2026-11-29 (см. ci.yml): три граничных теста
+      # ~1 ГиБ каждый. Security-регрессии не маркированы и остаются в прогоне перед публикацией.
       - name: Test core
-        run: dotnet test tests/Lzma.Core.Tests/Lzma.Core.Tests.csproj -c Release --verbosity quiet
+        run: dotnet test tests/Lzma.Core.Tests/Lzma.Core.Tests.csproj -c Release --verbosity quiet --filter "Category!=HeavyAlloc"
 
       - name: Pack
         run: dotnet pack src/Lzma.Core/Lzma.Core.csproj -c Release -o out

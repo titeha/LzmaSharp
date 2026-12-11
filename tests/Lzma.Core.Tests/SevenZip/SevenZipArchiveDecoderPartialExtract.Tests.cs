@@ -151,4 +151,57 @@ public sealed class SevenZipArchiveDecoderPartialExtractTests
     }
     finally { if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true); }
   }
+
+  // T1b: multi-substream coverage that did not exist before (B2). A solid LZMA2 folder with >=3
+  // substreams extracted via the STREAM path. This is the test that would catch the closure-over-the
+  // for-loop-variable bug (B2): with that bug N-1 staged files never open, segment 0's bytes land in
+  // the last file, and publication throws -> the extracted files would be missing/truncated.
+  [Fact]
+  public void Solid_MultiSubstream_StreamPath_AllByteEqual()
+  {
+    byte[] a = Text("alpha payload"), b = Text("beta payload selected"), c = Text("gamma payload"), d = Text("delta payload");
+    byte[] archive = BuildSolid(("a", a), ("b", b), ("c", c), ("d", d));
+
+    string dest = NewTempDir();
+    try
+    {
+      using var archiveMs = new MemoryStream(archive, writable: false);
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false));
+
+      Assert.Equal(a, File.ReadAllBytes(Path.Combine(dest, "a")));
+      Assert.Equal(b, File.ReadAllBytes(Path.Combine(dest, "b")));
+      Assert.Equal(c, File.ReadAllBytes(Path.Combine(dest, "c")));
+      Assert.Equal(d, File.ReadAllBytes(Path.Combine(dest, "d")));
+    }
+    finally { if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true); }
+  }
+
+  // T1b: partial extract with N>1 SELECTED and >=1 UNSELECTED substream in the SAME folder. The
+  // selected files are byte-equal and the unselected ones do not exist.
+  // HONEST SCOPE (C9 review MAJOR-2): this does NOT pin R4 end-to-end. The reviewer disabled CRC
+  // validation for fixed targets in a scratch copy and this test stayed green; only the writer-level
+  // T0_StreamNull_CrcStillValidated_R4 catches that. A caller-side R4 regression (corrupt the declared
+  // CRC of an UNSELECTED substream and expect InvalidData) is still missing — tracked as a follow-up.
+  [Fact]
+  public void Solid_MixedSelection_StreamPath_SelectedByteEqual_UnselectedAbsent()
+  {
+    byte[] a = Text("first"), b = Text("second"), c = Text("third"), d = Text("fourth");
+    byte[] archive = BuildSolid(("a", a), ("b", b), ("c", c), ("d", d));
+
+    string dest = NewTempDir();
+    try
+    {
+      using var archiveMs = new MemoryStream(archive, writable: false);
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          archiveMs, SevenZipDecodeOptions.Default, dest, overwrite: false,
+          null, default, null, name => name == "b" || name == "d"));
+
+      Assert.Equal(b, File.ReadAllBytes(Path.Combine(dest, "b")));
+      Assert.Equal(d, File.ReadAllBytes(Path.Combine(dest, "d")));
+      Assert.False(File.Exists(Path.Combine(dest, "a")));
+      Assert.False(File.Exists(Path.Combine(dest, "c")));
+    }
+    finally { if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true); }
+  }
 }

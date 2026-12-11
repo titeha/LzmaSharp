@@ -104,7 +104,11 @@ jobs:
           echo "Уязвимых зависимостей не найдено."
 
       - name: Test (${{ matrix.os }}, Release)
-        run: dotnet test -c Release --no-build --verbosity quiet --logger "trx;LogFileName=results.trx" --results-directory TestResults
+        # HeavyAlloc исключён из CI решением владельца 2026-11-29: три граничных теста C5A/C5B
+        # реально выделяют ~1 ГиБ каждый на каждой из трёх ОС. Локально они выполняются по
+        # умолчанию (покрытие не потеряно), а security-регрессии намеренно НЕ маркированы
+        # HeavyAlloc и остаются в CI.
+        run: dotnet test -c Release --no-build --verbosity quiet --filter "Category!=HeavyAlloc" --logger "trx;LogFileName=results.trx" --results-directory TestResults
 
       - name: Upload TRX (${{ matrix.os }})
         if: always()

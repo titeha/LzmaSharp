@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
@@ -176,6 +177,217 @@ public sealed class ZipStreamExtractorTests
       if (Directory.Exists(dest))
         Directory.Delete(dest, recursive: true);
     }
+  }
+
+  // SEC-010 (остаток): заявленная сумма распакованных размеров переполняет Int64. До правки
+  // перехватывается best-effort pre-flight места (InsufficientSpace, насыщение `required`);
+  // после правки — контрольным накоплением суммы (InvalidData) ещё до вызова ExtractCore.
+  [Fact]
+  public void Извлечение_ПереполнениеСуммыUncompressedSize_ПослеПравки_InvalidData()
+  {
+    // Оба члена — Deflate (сжимаемые данные), чтобы метод был Deflate, а не Store.
+    byte[] a = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("compressible payload line\n", 2000)));
+    byte[] b = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("compressible payload line\n", 2000)));
+
+    ZipWriter.Build(
+    [
+        new ZipWriterEntry("a.txt", a),
+        new ZipWriterEntry("b.txt", b),
+    ], out byte[] archive);
+
+    var reports = new List<SevenZipProgress>();
+    var progress = new SyncProgress(reports.Add);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      // Обе записи: заяшенный размер = long.MaxValue → сумма переполняет Int64.
+      entries = [entries[0] with { UncompressedSize = long.MaxValue }, entries[1] with { UncompressedSize = long.MaxValue }];
+
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest, progress: progress);
+
+      // Контракт после правки (§0): переполнение суммы → InvalidData, отказ до ExtractCore.
+      Assert.Equal(ZipExtractResult.InvalidData, result);
+      Assert.False(Directory.Exists(dest));                 // отказ до создания staged-файлов
+      Assert.DoesNotContain(reports, r => r.TotalBytes < 0); // репортов с отрицательным итогом нет
+    }
+    finally
+    {
+      if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // SEC-010 (остаток): отрицательный размер одной записи — ранняя проверка (WriteEntry до правки,
+  // контрольное накопление после) классифицирует как InvalidData. Зелёный до и после правки.
+  [Fact]
+  public void Извлечение_ОтрицательныйРазмерЭлемента_InvalidData()
+  {
+    byte[] a = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("compressible payload line\n", 2000)));
+
+    ZipWriter.Build([new ZipWriterEntry("a.txt", a)], out byte[] archive);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      entries = [entries[0] with { UncompressedSize = -1 }];
+
+      Assert.Equal(ZipExtractResult.InvalidData,
+          ZipStreamExtractor.ExtractToDirectory(ms, entries, dest));
+      Assert.False(Directory.Exists(dest));
+    }
+    finally
+    {
+      if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // SEC-010 (остаток): сумма ровно long.MaxValue не перехватывается guard'ом — отказ остаётся
+  // InsufficientSpace от pre-flight места (required насыщается до long.MaxValue). Граница не
+  // подгоняется: guard проверяет строгое `>`, поэтому сумма == MaxValue проходит.
+  [Fact]
+  public void Извлечение_СуммаРовноLongMaxValue_GuardПропускает_InsufficientSpace()
+  {
+    byte[] a = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("compressible payload line\n", 2000)));
+    byte[] b = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("compressible payload line\n", 2000)));
+
+    ZipWriter.Build(
+    [
+        new ZipWriterEntry("a.txt", a),
+        new ZipWriterEntry("b.txt", b),
+    ], out byte[] archive);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      entries = [
+        entries[0] with { UncompressedSize = long.MaxValue - 5 },
+        entries[1] with { UncompressedSize = 5 }
+      ];
+
+      // Exact result code depends on whether the temporary volume is measurable: on an
+      // unmeasurable volume the guard passes and a different code is returned. The strong
+      // InsufficientSpace assertion lives in the pre-flight tests where the volume is controlled.
+      // Here we only prove the overflow guard let the sum through instead of InvalidData.
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest);
+      Assert.NotEqual(ZipExtractResult.InvalidData, result);
+    }
+    finally
+    {
+      if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // C7: the member declares 16 bytes but really expands to ~1 MiB. The decoder must be interrupted
+  // before any excess is written: the maximum reported BytesProcessed must stay <= 16 (in practice 0,
+  // because the first deflate chunk already exceeds the allowance and TryWrite is all-or-nothing).
+  // RED before the fix: the result is also InvalidData, but the maximum reported size is ~1 MiB.
+  // The RED is carried by the progress reports, not by the result code (rollback hides the file length).
+  [Fact]
+  public void C7_RED_Deflate_ActualOverDeclared_MaxProgressBounded()
+  {
+    byte[] payload = new byte[1 << 20]; // ~1 MiB of zeros -> deflate compresses it to a few KiB
+
+    ZipWriter.Build([new ZipWriterEntry("big.txt", payload)], out byte[] archive);
+    PatchDeclaredUncompressedSize(archive, 16); // lower the declared size in the central directory
+
+    var reports = new List<SevenZipProgress>();
+    var progress = new SyncProgress(reports.Add);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest, progress: progress);
+
+      Assert.Equal(ZipExtractResult.InvalidData, result);
+      long maxReported = reports.Count == 0 ? 0L : reports.Max(r => r.BytesProcessed);
+      Assert.True(maxReported <= 16, $"maximum reported BytesProcessed {maxReported} exceeds the declared 16");
+    }
+    finally
+    {
+      if (Directory.Exists(dest))
+        Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // C7b (review m1): the budget must be CUMULATIVE. Declared 70000 with a 1 MiB member: the first
+  // 64 KiB chunk fits and is accepted, the second does not fit and is refused, so the maximum
+  // reported progress is exactly 65536 — not 0 (per-chunk refusal of everything) and not 1048576
+  // (no budget). A wiring mistake that gave every chunk a fresh allowance would report more.
+  [Fact]
+  public void C7B_Deflate_BudgetIsCumulative_FirstChunkAcceptedThenRefused()
+  {
+    byte[] payload = new byte[1 << 20]; // ~1 MiB of zeros -> deflate compresses it to a few KiB
+
+    ZipWriter.Build([new ZipWriterEntry("big.txt", payload)], out byte[] archive);
+    PatchDeclaredUncompressedSize(archive, 70000); // lower the declared size in the central directory
+
+    var reports = new List<SevenZipProgress>();
+    var progress = new SyncProgress(reports.Add);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      Assert.Equal(ZipReadResult.Ok, ZipStreamReader.ReadCentralDirectory(ms, out ZipStreamEntry[] entries));
+
+      ZipExtractResult result = ZipStreamExtractor.ExtractToDirectory(ms, entries, dest, progress: progress);
+
+      Assert.Equal(ZipExtractResult.InvalidData, result);
+      Assert.Single(reports); // exactly one report: the first 64 KiB chunk accepted, then refused
+      long maxReported = reports.Count == 0 ? 0L : reports.Max(r => r.BytesProcessed);
+      Assert.Equal(65536L, maxReported);
+    }
+    finally
+    {
+      if (Directory.Exists(dest))
+        Directory.Delete(dest, recursive: true);
+    }
+  }
+
+  // C7: a legitimate member whose actual output exactly equals the declared size must not be refused
+  // (the all-or-nothing boundary is inclusive), so extraction returns Ok. Explicit boundary check.
+  [Fact]
+  public void C7_Boundary_ActualExactlyDeclared_Ok()
+  {
+    byte[] payload = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("boundary line ", 100)));
+
+    ZipWriter.Build([new ZipWriterEntry("exact.txt", payload)], out byte[] archive);
+
+    ExtractAndAssert(archive, dest =>
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(dest, "exact.txt"))));
+  }
+
+  // C7: lowers the declared uncompressed size (4 bytes LE) in the first central-directory record
+  // (offset +24 from the 0x02014b50 signature). The deflate output is budgeted against this field,
+  // so lowering it triggers the write refusal. The signature is located by scanning; the local
+  // header is left untouched (WriteEntry reads only name/extra lengths from it).
+  private static void PatchDeclaredUncompressedSize(byte[] archive, int declaredUncompressed)
+  {
+    int sig = FindCentralDirectorySignature(archive);
+    Assert.True(sig >= 0, "central directory signature 0x02014b50 not found");
+    BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(sig + 24, 4), (uint)declaredUncompressed);
+  }
+
+  private static int FindCentralDirectorySignature(byte[] data)
+  {
+    Span<byte> sig = stackalloc byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(sig, 0x02014b50);
+    for (int i = 0; i + sig.Length <= data.Length; i++)
+      if (data.AsSpan(i, sig.Length).SequenceEqual(sig))
+        return i;
+    return -1;
   }
 
   // Синхронный IProgress (не System.Progress) — чтобы отчёты пришли до проверок в тесте.

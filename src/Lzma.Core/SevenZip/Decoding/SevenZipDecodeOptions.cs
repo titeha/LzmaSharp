@@ -36,4 +36,61 @@ public sealed class SevenZipDecodeOptions
       Password = password,
     };
   }
+
+  private readonly long? _maxCodecBufferBytes;
+
+  /// <summary>
+  /// Предел одной аллокации буфера кодека (словарь LZMA/LZMA2, память модели PPMd), байт.
+  /// <see langword="null"/> — действующая политика (1 ГиБ).
+  /// </summary>
+  /// <remarks>
+  /// Если легитимный большой архив возвращает <c>NotSupported</c>, поднимите этот предел явным числом.
+  /// Значение должно быть больше нуля и не больше <see cref="int.MaxValue"/> (массивы индексируются
+  /// int). Восстанавливаются словари в диапазоне (1 ГиБ, 2 ГиБ): словарь 2 ГиБ и больше отклоняется
+  /// независимо от этой опции guard'ом представимости, потому что массивы индексируются int.
+  /// Подъём предела — явный выбор вызывающего: он снимает защиту от неограниченной аллокации по
+  /// недоверенному заголовку для этого значения. Наибольшее задаваемое значение — int.MaxValue
+  /// (2 ГиБ − 1), поэтому «поднять до 2 ГиБ» выразить нельзя: словарь 2 ГиБ и больше отклоняется
+  /// guard'ом представимости независимо от опции.
+  /// </remarks>
+  public long? MaxCodecBufferBytes
+  {
+    get => _maxCodecBufferBytes;
+    init
+    {
+      if (value is <= 0 or > int.MaxValue)
+        throw new ArgumentOutOfRangeException(nameof(value), value,
+          "Предел буфера кодека должен быть больше нуля и не больше int.MaxValue.");
+
+      _maxCodecBufferBytes = value;
+    }
+  }
+
+  private readonly long? _maxInMemoryFolderUnpackBytes;
+
+  /// <summary>
+  /// Предел суммарного ЗАЯВЛЕННОГО распакованного объёма одного folder'а в in-memory маршруте, байт.
+  /// <see langword="null"/> — действующая политика min(1 ГиБ, max(256 МиБ, 1024 × длина packed-слайса)).
+  /// </summary>
+  /// <remarks>
+  /// Если легитимный большой архив возвращает <c>NotSupported</c>, поднимите этот предел явным числом.
+  /// Заданное значение ЗАМЕНЯЕТ вычисленный политикой предел (ветвь усиления не применяется).
+  /// Значение должно быть больше нуля. Опция не снимает двух других границ: отдельный поток
+  /// по-прежнему ограничен представимостью в int, а in-memory вывод накапливается по folder'ам.
+  /// Подъём предела — явный выбор вызывающего и снимает соответствующую защиту для этого значения.
+  /// Значение long.MaxValue фактически отключает суммарный предел — это явный выбор вызывающего,
+  /// а не отдельный сентинел «без предела».
+  /// </remarks>
+  public long? MaxInMemoryFolderUnpackBytes
+  {
+    get => _maxInMemoryFolderUnpackBytes;
+    init
+    {
+      if (value is <= 0)
+        throw new ArgumentOutOfRangeException(nameof(value), value,
+          "Предел распакованного объёма folder'а должен быть больше нуля.");
+
+      _maxInMemoryFolderUnpackBytes = value;
+    }
+  }
 }
