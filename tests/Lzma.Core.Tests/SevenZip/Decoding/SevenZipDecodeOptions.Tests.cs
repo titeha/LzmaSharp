@@ -170,6 +170,10 @@ public sealed class SevenZipDecodeOptionsTests
   // fails loudly both when a new property of a known type is not copied (value mismatch) and when a
   // property of an unknown type appears (SampleValue throws). A future limit property (e.g. the C14
   // operation budget) cannot be silently dropped on the password + options route.
+  //
+  // Opus 5.5 audit: each property gets a DISTINCT sample value. With one shared value for both long?
+  // limits, swapping the two assignments in WithPassword still passed — measured. The sample must
+  // also differ from the property default, otherwise an uncopied property passes vacuously.
   [Fact]
   public void WithPasswordOverOptions_CopiesEveryPublicInitPropertyExceptPassword()
   {
@@ -180,9 +184,19 @@ public sealed class SevenZipDecodeOptionsTests
 
     Assert.NotEmpty(copied); // guards against an empty property set making the test vacuous
 
+    // A public field would be invisible to the property scan and silently not copied. Options has
+    // none today; if one appears, fail loudly so the copying helper is revisited.
+    Assert.Empty(typeof(SevenZipDecodeOptions).GetFields(BindingFlags.Public | BindingFlags.Instance));
+
     var source = new SevenZipDecodeOptions();
-    foreach (PropertyInfo p in copied)
-      p.SetValue(source, SampleValue(p.PropertyType));
+    var pristine = new SevenZipDecodeOptions();
+    for (int i = 0; i < copied.Length; i++)
+    {
+      PropertyInfo p = copied[i];
+      object sample = SampleValue(p.PropertyType, i);
+      Assert.NotEqual(p.GetValue(pristine), sample); // a sample equal to the default proves nothing
+      p.SetValue(source, sample);
+    }
 
     using SevenZipPassword password = SevenZipPassword.FromString("m6-probe");
     SevenZipDecodeOptions merged = SevenZipDecodeOptions.WithPassword(source, password);
@@ -217,16 +231,18 @@ public sealed class SevenZipDecodeOptionsTests
         () => SevenZipDecodeOptions.WithPassword(SevenZipDecodeOptions.Default, null!));
   }
 
-  private static object SampleValue(Type type)
+  // Distinct per-property values: two properties of the same type must not share a sample, or a
+  // cross-assignment in the copying helper would go undetected.
+  private static object SampleValue(Type type, int index)
   {
     if (type == typeof(long?))
-      return 1L << 30;
+      return (1L << 30) + index + 1;
     if (type == typeof(int?))
-      return 1 << 20;
+      return (1 << 20) + index + 1;
     if (type == typeof(bool?) || type == typeof(bool))
       return true;
     if (type == typeof(string))
-      return "sample";
+      return "sample" + index;
 
     throw new InvalidOperationException(
         $"Тип {type} не поддержан helper'ом: расширьте SampleValue, иначе новое свойство options " +
