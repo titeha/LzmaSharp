@@ -27,6 +27,10 @@ public sealed class LzmaAloneIncrementalDecoder
 {
   private const int _headerSize = LzmaAloneHeader.HeaderSize;
 
+  // C10: явный предел размера словаря от вызывающего (null — действующая политика). Фиксируется
+  // при создании и не сбрасывается Reset().
+  private readonly long? _maxDictionaryBytes;
+
   private readonly byte[] _headerBuffer = new byte[_headerSize];
   private int _headerFilled;
 
@@ -50,6 +54,37 @@ public sealed class LzmaAloneIncrementalDecoder
   /// Сколько байт всего записано в выход (с начала потока).
   /// </summary>
   public long TotalBytesWritten => _totalBytesWritten;
+
+  /// <summary>
+  /// Создаёт декодер с действующей политикой предела словаря (1 ГиБ).
+  /// </summary>
+  public LzmaAloneIncrementalDecoder()
+  {
+  }
+
+  /// <summary>
+  /// Создаёт декодер с явным пределом размера словаря, байт.
+  /// </summary>
+  /// <param name="maxDictionaryBytes">
+  /// Предел одной аллокации словаря. <see langword="null"/> — действующая политика (1 ГиБ).
+  /// Значение должно быть больше нуля и не больше <see cref="int.MaxValue"/>.
+  /// </param>
+  /// <remarks>
+  /// Если легитимный большой .lzma возвращает <c>NotSupported</c>, поднимите этот предел явным числом.
+  /// Восстанавливаются словари в диапазоне (1 ГиБ, 2 ГиБ): словарь 2 ГиБ и больше отклоняется
+  /// независимо от этой опции guard'ом представимости в заголовке, потому что массивы индексируются int.
+  /// Подъём предела — явный выбор вызывающего: он снимает защиту от неограниченной аллокации по
+  /// недоверенному заголовку для этого значения. Предел фиксируется при создании и не сбрасывается
+  /// методом <see cref="Reset"/>.
+  /// </remarks>
+  public LzmaAloneIncrementalDecoder(long? maxDictionaryBytes)
+  {
+    if (maxDictionaryBytes is <= 0 or > int.MaxValue)
+      throw new ArgumentOutOfRangeException(nameof(maxDictionaryBytes), maxDictionaryBytes,
+        "Предел словаря должен быть больше нуля и не больше int.MaxValue.");
+
+    _maxDictionaryBytes = maxDictionaryBytes;
+  }
 
   /// <summary>
   /// Сбрасывает декодер для обработки нового .lzma потока.
@@ -144,7 +179,9 @@ public sealed class LzmaAloneIncrementalDecoder
       // словарь 0x7FFFFFFF в заголовке на 29 байт не должен приводить к аллокации 2 ГиБ и
       // OutOfMemoryException наружу из публичного API. Размер, который явно передаёт вызывающий
       // в LzmaDecoder/Lzma2Decoder, этим пределом НЕ ограничивается — там выбор потребителя.
-      if (header.DictionarySize > Lzma.Core.SevenZip.SevenZipMemoryPolicy.MaxCodecBufferBytes)
+      // C10: предел словаря с учётом явной опции вызывающего; null — действующая политика.
+      if (header.DictionarySize > (_maxDictionaryBytes
+            ?? Lzma.Core.SevenZip.SevenZipMemoryPolicy.MaxCodecBufferBytes))
       {
         bytesConsumed = inPos;
         _totalBytesRead += bytesConsumed;
