@@ -18,7 +18,7 @@ public static class ZipExtractor
   /// Записывает уже распакованные элементы <paramref name="entries"/> в
   /// <paramref name="destinationDirectory"/>. При сбое откатывает всё созданное.
   /// </summary>
-  /// <param name="entries">Распакованные элементы (см. <see cref="ZipReader.Read"/>).</param>
+  /// <param name="entries">Распакованные элементы (см. <see cref="ZipReader.Read(ReadOnlySpan{byte}, out ZipEntry[])"/>).</param>
   /// <param name="destinationDirectory">Целевая папка (создаётся при отсутствии).</param>
   /// <param name="overwrite">Разрешить перезапись уже существующих файлов.</param>
   /// <param name="currentFile">Необязательный отчёт об имени записываемого сейчас файла.</param>

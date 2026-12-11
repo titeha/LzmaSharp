@@ -330,6 +330,131 @@ public sealed class ZipReaderTests
       Assert.Equal(SevenZipMemoryPolicy.GetMaxUnpackBytes(x, 1024), SevenZipMemoryPolicy.GetMaxUnpackBytes(x));
   }
 
+  // C10: ZIP in-memory option with ONE knob (MaxUnpackBytes). These tests use the cheap
+  // "lower the limit" pattern on archives that read Ok at Default, pin the representability
+  // guard, the legacy overload and the validation contract. Names/comments in English;
+  // existing tests and helpers are untouched.
+
+  [Fact]
+  public void C10_Zip_TotalSite_HonoursLoweredLimit()
+  {
+    // Three entries of 512 B each: declared total 1536 B is far below the 256 MiB floor at
+    // Default (reads Ok), every entry (512 B) is at or below the lowered 1024 B limit, so it is
+    // the total site, not the per-entry site, that binds.
+    byte[] zip = BclCreateZip(
+    [
+      ("a.txt", new byte[512]),
+      ("b.txt", new byte[512]),
+      ("c.txt", new byte[512]),
+    ], CompressionLevel.Optimal);
+
+    Assert.Equal(ZipReadResult.Ok, ZipReader.Read(zip, out _));
+
+    var res = ZipReader.Read(zip, new ZipReadOptions { MaxUnpackBytes = 1024 }, out _);
+
+    // The total site (SEC-017 pre-pass) binds: the declared sum exceeds the lowered limit.
+    Assert.Equal(ZipReadResult.NotSupported, res);
+  }
+
+  [Fact]
+  public void C10_Zip_EntrySite_HonoursLoweredLimit()
+  {
+    // Single entry whose declared size (64 KiB) is below the default policy total (256 MiB)
+    // but above the lowered limit. Reads Ok at Default, refused once the shared knob is lowered.
+    byte[] content = new byte[64 * 1024];
+    byte[] zip = BclCreateZip([("a.txt", content)], CompressionLevel.Optimal);
+
+    Assert.Equal(ZipReadResult.Ok, ZipReader.Read(zip, out _));
+
+    var res = ZipReader.Read(zip, new ZipReadOptions { MaxUnpackBytes = 1024 }, out _);
+
+    // With one knob both sites share the value; the per-entry site (SEC-014) also consults it.
+    Assert.Equal(ZipReadResult.NotSupported, res);
+  }
+
+  [Fact]
+  public void C10_Zip_RaisedLimitMovesPastPolicyGate()
+  {
+    // Reuse the SEC-017 refusal shape: two entries declared 200 MiB each (400 MiB total),
+    // real payload only 64 bytes. At Default the total (400 MiB) exceeds the policy
+    // -> NotSupported. A raised limit moves the refusal past BOTH policy gates; the mismatched
+    // payload then fails the entry decode, so the actual code after the raise is InvalidData
+    // (observed and reported). No gigabyte allocations: at most one 200 MiB entry is allocated.
+    const uint twoHundredMb = (uint)(200L << 20);
+    byte[] zip = BclCreateZip(
+    [
+      ("a.txt", new byte[64]),
+      ("b.txt", new byte[64]),
+    ], CompressionLevel.Optimal);
+    zip = PatchUncompSizeAt(zip, 0, twoHundredMb);
+    zip = PatchUncompSizeAt(zip, 1, twoHundredMb);
+
+    Assert.Equal(ZipReadResult.NotSupported, ZipReader.Read(zip, out _));
+
+    var res = ZipReader.Read(zip, new ZipReadOptions { MaxUnpackBytes = 1L << 30 }, out _);
+
+    // Not NotSupported: the raised knob bypassed both the total and per-entry policy gates.
+    Assert.NotEqual(ZipReadResult.NotSupported, res);
+  }
+
+  [Fact]
+  public void C10_Zip_RepresentabilityGuardStillRejects()
+  {
+    // uncompSize > int.MaxValue must stay refused even with a large limit: arrays are int-indexed.
+    byte[] zip = BclCreateZip([("a.txt", new byte[4096])], CompressionLevel.Optimal);
+    zip = PatchUncompSize(zip, 0xFFFFFFF0);
+
+    var res = ZipReader.Read(zip, new ZipReadOptions { MaxUnpackBytes = long.MaxValue }, out _);
+
+    Assert.Equal(ZipReadResult.NotSupported, res);
+  }
+
+  [Fact]
+  public void C10_Zip_LegacyOverload_MatchesDefault()
+  {
+    byte[] zip = BclCreateZip(
+    [
+      ("a.txt", Encoding.UTF8.GetBytes("legacy match")),
+      ("b.txt", MakePseudoRandom(1000, 3)),
+    ], CompressionLevel.Optimal);
+
+    ZipReadResult legacy = ZipReader.Read(zip, out ZipEntry[] legacyEntries);
+    ZipReadResult defaulted = ZipReader.Read(zip, ZipReadOptions.Default, out ZipEntry[] defaultedEntries);
+
+    Assert.Equal(legacy, defaulted);
+    Assert.Equal(legacyEntries.Length, defaultedEntries.Length);
+    for (int i = 0; i < legacyEntries.Length; i++)
+      Assert.Equal(legacyEntries[i].Bytes, defaultedEntries[i].Bytes);
+  }
+
+  [Fact]
+  public void C10_Zip_NullOptions_Throws()
+  {
+    byte[] zip = BclCreateZip([("a.txt", new byte[16])], CompressionLevel.Optimal);
+
+    Assert.Throws<ArgumentNullException>(() => ZipReader.Read(zip, null!, out _));
+  }
+
+  [Fact]
+  public void C10_ZipOptions_Validation()
+  {
+    // Default is policy-bound: no explicit limit.
+    Assert.Null(ZipReadOptions.Default.MaxUnpackBytes);
+
+    // Valid values round-trip.
+    long[] valid = [1, 1 << 20, 1L << 30, long.MaxValue];
+    foreach (long v in valid)
+      Assert.Equal(v, new ZipReadOptions { MaxUnpackBytes = v }.MaxUnpackBytes);
+
+    // Null is accepted (null-first pattern => "current policy").
+    Assert.Null(new ZipReadOptions { MaxUnpackBytes = (long?)null }.MaxUnpackBytes);
+
+    // 0 / negative values are rejected at the object initializer.
+    Assert.Throws<ArgumentOutOfRangeException>(() => new ZipReadOptions { MaxUnpackBytes = 0 });
+    Assert.Throws<ArgumentOutOfRangeException>(() => new ZipReadOptions { MaxUnpackBytes = -1 });
+    Assert.Throws<ArgumentOutOfRangeException>(() => new ZipReadOptions { MaxUnpackBytes = long.MinValue });
+  }
+
   private static byte[] BclCreateZip((string Name, byte[] Content)[] files, CompressionLevel level)
   {
     using var ms = new MemoryStream();

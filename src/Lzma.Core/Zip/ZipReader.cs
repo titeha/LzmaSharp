@@ -35,11 +35,16 @@ public static class ZipReader
   // разреженные данные). Прогон: 260 МиБ нулей → compSize 265 029 Б, ratio 1028,7:1.
   private const long DeflateMaxAmplification = 1032;
 
+  // Существующая перегрузка сохраняется и делегирует к новой с опциями по умолчанию.
+  public static ZipReadResult Read(ReadOnlySpan<byte> archive, out ZipEntry[] entries)
+    => Read(archive, ZipReadOptions.Default, out entries);
+
   /// <summary>
   /// Читает ZIP-архив в набор распакованных элементов.
   /// </summary>
-  public static ZipReadResult Read(ReadOnlySpan<byte> archive, out ZipEntry[] entries)
+  public static ZipReadResult Read(ReadOnlySpan<byte> archive, ZipReadOptions options, out ZipEntry[] entries)
   {
+    ArgumentNullException.ThrowIfNull(options);
     entries = [];
 
     if (!TryFindEocd(archive, out int eocd))
@@ -67,7 +72,8 @@ public static class ZipReader
     // поведения. Отказ здесь бесплатный: ни аллокаций, ни работы декодера ещё не было.
     SumDeclaredSizes(archive, pos, totalEntries, out long packedTotal, out long declaredTotal);
 
-    if (declaredTotal > Lzma.Core.SevenZip.SevenZipMemoryPolicy.GetMaxUnpackBytes(packedTotal, DeflateMaxAmplification))
+    // SEC-017 (см. выше): предел заменяется на явное значение опции, если оно задано.
+    if (declaredTotal > (options.MaxUnpackBytes ?? Lzma.Core.SevenZip.SevenZipMemoryPolicy.GetMaxUnpackBytes(packedTotal, DeflateMaxAmplification)))
       return ZipReadResult.NotSupported;
 
     for (int i = 0; i < totalEntries; i++)
@@ -129,7 +135,7 @@ public static class ZipReader
         if (uncompSize > int.MaxValue)
           return ZipReadResult.NotSupported;
 
-        if (uncompSize > Lzma.Core.SevenZip.SevenZipMemoryPolicy.GetMaxUnpackBytes(compSize, DeflateMaxAmplification))
+        if (uncompSize > (options.MaxUnpackBytes ?? Lzma.Core.SevenZip.SevenZipMemoryPolicy.GetMaxUnpackBytes(compSize, DeflateMaxAmplification)))
           return ZipReadResult.NotSupported;
 
         content = new byte[uncompSize];
@@ -161,7 +167,7 @@ public static class ZipReader
   /// завышенными размерами всё равно будет отклонён, а структурные ошибки основной цикл
   /// классифицирует сам своими кодами. Записи каталогов не учитываются: содержимого у них нет, и
   /// основной цикл их пропускает. При изменении разбора записи центрального каталога править ОБА
-  /// места — этот метод и основной цикл <see cref="Read"/>.
+  /// места — этот метод и основной цикл <see cref="Read(ReadOnlySpan{byte}, out ZipEntry[])"/>.
   /// </summary>
   private static void SumDeclaredSizes(
       ReadOnlySpan<byte> archive, int pos, int totalEntries, out long packedTotal, out long declaredTotal)
