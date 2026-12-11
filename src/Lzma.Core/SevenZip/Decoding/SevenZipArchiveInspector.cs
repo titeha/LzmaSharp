@@ -16,17 +16,52 @@ public static class SevenZipArchiveInspector
       ReadOnlySpan<byte> archive,
       string? password,
       out string description)
+      => TryDescribeMethods(archive, password, SevenZipDecodeOptions.Default, out description);
+
+  /// <summary>
+  /// Пытается перечислить методы архива, принимая настройки декодирования. Возвращает
+  /// <see langword="true"/>, если заголовок разобран и методы перечислены; иначе
+  /// <see langword="false"/> и текст-причину.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// Если легитимный архив возвращает <see langword="false"/> с причиной <c>NotSupported</c>,
+  /// поднимите предел явным числом: <see cref="SevenZipDecodeOptions.MaxCodecBufferBytes"/> — для
+  /// буфера кодека (словарь LZMA/LZMA2, память модели PPMd), в том числе когда сжат сам заголовок
+  /// архива (<c>EncodedHeader</c>). Подъём предела — явный выбор вызывающего: он снимает
+  /// соответствующую защиту от неограниченной аллокации по недоверенным данным для этого значения.
+  /// </para>
+  /// <para>
+  /// <paramref name="password"/> и <see cref="SevenZipDecodeOptions.Password"/> не должны быть заданы
+  /// одновременно: в этом случае бросается <see cref="ArgumentException"/>. Если пароль передан
+  /// параметром, остальные свойства <paramref name="options"/> сохраняются.
+  /// </para>
+  /// <para>
+  /// Перегрузка той же арности, что и трёхпараметрная, но с <c>SevenZipDecodeOptions</c> вместо
+  /// <c>string?</c>, НАМЕРЕННО не добавляется: позиционный <c>null</c> (и <c>default</c>) в вызове
+  /// существующего метода стал бы неоднозначным (CS0121) и сломал бы компиляцию внешних потребителей.
+  /// Поэтому настройки добавлены четвёртым параметром. Тест
+  /// <c>TryDescribeMethods_PositionalNullLiteral_StillCompiles</c> фиксирует это в репозитории.
+  /// </para>
+  /// </remarks>
+  public static bool TryDescribeMethods(
+      ReadOnlySpan<byte> archive,
+      string? password,
+      SevenZipDecodeOptions options,
+      out string description)
   {
+    ArgumentNullException.ThrowIfNull(options);
+
     SevenZipPassword? sevenZipPassword = null;
 
     try
     {
-      SevenZipDecodeOptions options = password is null
-          ? SevenZipDecodeOptions.Default
-          : SevenZipDecodeOptions.WithPassword(sevenZipPassword = SevenZipPassword.FromString(password));
+      SevenZipDecodeOptions effective = password is null
+          ? options
+          : SevenZipDecodeOptions.WithPassword(options, sevenZipPassword = SevenZipPassword.FromString(password));
 
       var reader = new SevenZipArchiveReader();
-      SevenZipArchiveReadResult read = reader.Read(archive, options, out _);
+      SevenZipArchiveReadResult read = reader.Read(archive, effective, out _);
 
       if (read != SevenZipArchiveReadResult.Ok)
       {

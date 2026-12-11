@@ -37,6 +37,44 @@ public sealed class SevenZipDecodeOptions
     };
   }
 
+  /// <summary>
+  /// Добавляет пароль к существующим настройкам, сохраняя ВСЕ остальные их свойства.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// В отличие от <see cref="WithPassword(SevenZipPassword)"/>, не отбрасывает заданные пределы:
+  /// публичная перегрузка создаёт настройки только с паролем, а маршрутам, принимающим и пароль,
+  /// и настройки, нужно сохранить поднятые вызывающим пределы.
+  /// </para>
+  /// <para>
+  /// Копирование свойств живёт именно здесь, рядом с фабричным методом, а не в вызывающих маршрутах:
+  /// при добавлении нового свойства в этот тип оно должно копироваться в одном месте. Тест
+  /// <c>WithPasswordOverOptions_CopiesEveryPublicInitPropertyExceptPassword</c> обходит весь публичный
+  /// init-набор отражением и падает, если новое свойство не скопировано или его тип не поддержан.
+  /// </para>
+  /// <para>
+  /// Если пароль задан и параметром, и в <paramref name="source"/>, бросается
+  /// <see cref="ArgumentException"/>: молчаливый приоритет одного из них дал бы тихо неверный пароль.
+  /// </para>
+  /// </remarks>
+  internal static SevenZipDecodeOptions WithPassword(SevenZipDecodeOptions source, SevenZipPassword password)
+  {
+    ArgumentNullException.ThrowIfNull(source);
+    ArgumentNullException.ThrowIfNull(password);
+
+    if (source.HasPassword)
+      throw new ArgumentException(
+          "Пароль задан дважды: и параметром password, и в SevenZipDecodeOptions.Password.",
+          nameof(password));
+
+    return new SevenZipDecodeOptions
+    {
+      Password = password,
+      MaxCodecBufferBytes = source.MaxCodecBufferBytes,
+      MaxInMemoryFolderUnpackBytes = source.MaxInMemoryFolderUnpackBytes,
+    };
+  }
+
   private readonly long? _maxCodecBufferBytes;
 
   /// <summary>

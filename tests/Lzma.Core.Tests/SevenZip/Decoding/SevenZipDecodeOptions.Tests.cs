@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Reflection;
 using Lzma.Core.SevenZip;
 
 namespace Lzma.Core.Tests.SevenZip;
@@ -161,5 +163,73 @@ public sealed class SevenZipDecodeOptionsTests
 
     Assert.Null(SevenZipDecodeOptions.Default.MaxCodecBufferBytes);
     Assert.Null(SevenZipDecodeOptions.Default.MaxInMemoryFolderUnpackBytes);
+  }
+
+  // m6 design review M4: the internal combining helper must copy EVERY public init property except
+  // Password. This test walks the whole property set by reflection instead of listing names, so it
+  // fails loudly both when a new property of a known type is not copied (value mismatch) and when a
+  // property of an unknown type appears (SampleValue throws). A future limit property (e.g. the C14
+  // operation budget) cannot be silently dropped on the password + options route.
+  [Fact]
+  public void WithPasswordOverOptions_CopiesEveryPublicInitPropertyExceptPassword()
+  {
+    PropertyInfo[] copied = typeof(SevenZipDecodeOptions)
+        .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.Name != nameof(SevenZipDecodeOptions.Password) && p.SetMethod is not null)
+        .ToArray();
+
+    Assert.NotEmpty(copied); // guards against an empty property set making the test vacuous
+
+    var source = new SevenZipDecodeOptions();
+    foreach (PropertyInfo p in copied)
+      p.SetValue(source, SampleValue(p.PropertyType));
+
+    using SevenZipPassword password = SevenZipPassword.FromString("m6-probe");
+    SevenZipDecodeOptions merged = SevenZipDecodeOptions.WithPassword(source, password);
+
+    foreach (PropertyInfo p in copied)
+      Assert.Equal(p.GetValue(source), p.GetValue(merged));
+
+    Assert.Same(password, merged.Password);
+    Assert.Null(SevenZipDecodeOptions.Default.MaxCodecBufferBytes); // Default was not mutated
+    Assert.Null(SevenZipDecodeOptions.Default.MaxInMemoryFolderUnpackBytes);
+  }
+
+  // m6 design review M2: a password supplied both as the parameter and inside options is a conflict,
+  // not a silent priority — silently preferring one would decode with the wrong password.
+  [Fact]
+  public void WithPasswordOverOptions_WhenOptionsAlreadyHasPassword_Throws()
+  {
+    using SevenZipPassword first = SevenZipPassword.FromString("a");
+    using SevenZipPassword second = SevenZipPassword.FromString("b");
+    var source = new SevenZipDecodeOptions { Password = first };
+
+    Assert.Throws<ArgumentException>(() => SevenZipDecodeOptions.WithPassword(source, second));
+  }
+
+  [Fact]
+  public void WithPasswordOverOptions_NullArguments_Throw()
+  {
+    using SevenZipPassword password = SevenZipPassword.FromString("a");
+
+    Assert.Throws<ArgumentNullException>(() => SevenZipDecodeOptions.WithPassword(null!, password));
+    Assert.Throws<ArgumentNullException>(
+        () => SevenZipDecodeOptions.WithPassword(SevenZipDecodeOptions.Default, null!));
+  }
+
+  private static object SampleValue(Type type)
+  {
+    if (type == typeof(long?))
+      return 1L << 30;
+    if (type == typeof(int?))
+      return 1 << 20;
+    if (type == typeof(bool?) || type == typeof(bool))
+      return true;
+    if (type == typeof(string))
+      return "sample";
+
+    throw new InvalidOperationException(
+        $"Тип {type} не поддержан helper'ом: расширьте SampleValue, иначе новое свойство options " +
+        "может потеряться при комбинировании.");
   }
 }
