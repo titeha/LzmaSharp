@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.CompilerServices;
 using Lzma.Core.Lzma1;
 using Lzma.Core.SevenZip;
 
@@ -102,32 +103,32 @@ public sealed class SevenZipFolderDecoderOptionsTests
     Assert.Empty(output);
   }
 
-  // C10: in-memory линейный RES-002 (:434). На архиве, который декодируется в Ok при Default,
-  // заниженная опция должна отклонить его как NotSupported — значит сайт читает оверрайд.
+  // C10: in-memory linear RES-002 site (:434). On an archive that decodes Ok at Default, a lowered
+  // option must refuse it as NotSupported — proving the site consults the override.
   [Fact]
   public void C10_InMemoryUnpackSite_HonoursLoweredLimit()
   {
-    const long unpackBytes = 2L << 20; // 2 МиБ: > пониженного предела (1 МиБ), < Floor при Default
+    const long unpackBytes = 2L << 20; // 2 MiB: above the lowered limit (1 MiB), below Floor at Default
     (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildInMemoryLzma2Archive(unpackBytes);
 
-    // Default: политика (Floor = 256 МиБ) выше заявленного -> Ok.
+    // Default: the policy (Floor = 256 MiB) is above the declared size -> Ok.
     SevenZipFolderDecodeResult def = SevenZipFolderDecoder.DecodeFolderToArray(
         streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out byte[] _);
     Assert.Equal(SevenZipFolderDecodeResult.Ok, def);
 
-    // Заниженная опция: 2 МиБ > 1 МиБ -> NotSupported на валидном архиве.
+    // Lowered option: 2 MiB > 1 MiB -> NotSupported on a valid archive.
     SevenZipDecodeOptions lowered = new() { MaxInMemoryFolderUnpackBytes = 1 << 20 };
     SevenZipFolderDecodeResult loweredResult = SevenZipFolderDecoder.DecodeFolderToArray(
         streamsInfo, packed, 0, lowered, out byte[] _);
     Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
   }
 
-  // C10 (B2): BCJ2 RES-002 (:1462) через 5-аргументную перегрузку. То же свойство, но на BCJ2-форме,
-  // которая без оверрайда возвращала бы NotSupported — тихий частичный рестор.
+  // C10 (B2): BCJ2 RES-002 (:1462) through the 5-argument overload. Same property on the BCJ2 shape,
+  // which without the override would return NotSupported — a silent partial restore.
   [Fact]
   public void C10_Bcj2UnpackSite_HonoursLoweredLimit()
   {
-    const long unpackBytes = 2L << 20; // 2 МиБ
+    const long unpackBytes = 2L << 20; // 2 MiB
     (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildBcj2Archive(unpackBytes);
 
     SevenZipFolderDecodeResult def = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
@@ -140,11 +141,11 @@ public sealed class SevenZipFolderDecoderOptionsTests
     Assert.Equal(SevenZipFolderDecodeResult.NotSupported, loweredResult);
   }
 
-  // C10 (B2): старая 4-аргументная перегрузка делегирует с Default — тот же результат и те же байты.
+  // C10 (B2): the legacy 4-argument overload delegates with Default — same result and same bytes.
   [Fact]
   public void C10_Bcj2LegacyOverload_MatchesDefault()
   {
-    const long unpackBytes = 2L << 20; // 2 МиБ
+    const long unpackBytes = 2L << 20; // 2 MiB
     (SevenZipStreamsInfo streamsInfo, byte[] packed) = BuildBcj2Archive(unpackBytes);
 
     SevenZipFolderDecodeResult legacy = SevenZipFolderDecoder.TryDecodeBcj2InputStreamsToArrays(
@@ -157,7 +158,7 @@ public sealed class SevenZipFolderDecoderOptionsTests
     Assert.Equal(legacyBytes, defaultBytes);
   }
 
-  // C10 (B2): публичная 5-аргументная перегрузка отбрасывает null как ArgumentNullException.
+  // C10 (B2): the public 5-argument overload rejects null with ArgumentNullException.
   [Fact]
   public void C10_Bcj2Overload_NullOptions_Throws()
   {
@@ -168,9 +169,9 @@ public sealed class SevenZipFolderDecoderOptionsTests
             streamsInfo, packed, 0, null!, out byte[][] _));
   }
 
-  // C10: повышение предела снимает отказ политики (RES-002). На fixture'е с заявной суммой выше
-  // Floor (Default -> NotSupported), но ниже поднятой опции (1 ГиБ) — отказ должен пройти вратарь
-  // политики дальше (result != NotSupported).
+  // C10: raising the limit lifts the policy refusal (RES-002). On a fixture whose declared sum is
+  // above Floor (Default -> NotSupported) but below the raised option (1 GiB), the refusal must move
+  // past the policy gate (result != NotSupported).
   [Fact]
   public void C10_InMemoryUnpackSite_RaisedLimitRestoresRefusal()
   {
@@ -188,8 +189,8 @@ public sealed class SevenZipFolderDecoderOptionsTests
     Assert.NotEqual(SevenZipFolderDecodeResult.NotSupported, raisedResult);
   }
 
-  // C10: чистая функция резолвера. Default = политика (GetMaxUnpackBytes(len)); заданное значение
-  // ЗАМЕНЯет предел (ветвь усиления не применяется) независимо от длины.
+  // C10: the resolver is a pure function. Default = policy (GetMaxUnpackBytes(len)); a supplied value
+  // REPLACES the limit (the amplification branch is bypassed) regardless of length.
   [Fact]
   public void C10_ResolveMaxUnpackBytes_NullMeansPolicy_And_ValueOverrides()
   {
@@ -241,9 +242,9 @@ public sealed class SevenZipFolderDecoderOptionsTests
         subStreamsInfo: null);
   }
 
-  // C10: реальный LZMA2-архив с одним folder'ом, распаковка которого равна unpackBytes (несжимаемое
-  // содержимое, чтобы заявленный объём точно совпал с длиной payload). Возвращает streamsInfo и
-  // packed-слайс для прямого вызова DecodeFolderToArray (линейный RES-002 :434).
+  // C10: a real LZMA2 archive with one folder whose unpacked size equals unpackBytes (incompressible
+  // content so the declared size matches the payload length exactly). Returns streamsInfo and the
+  // packed slice for a direct DecodeFolderToArray call (linear RES-002 :434).
   private static (SevenZipStreamsInfo StreamsInfo, byte[] Packed) BuildInMemoryLzma2Archive(long unpackBytes)
   {
     byte[] plain = new byte[unpackBytes];
@@ -264,8 +265,8 @@ public sealed class SevenZipFolderDecoderOptionsTests
     return (streamsInfo, (byte[])reader.PackedStreams.ToArray());
   }
 
-  // C10: реальный BCJ2-архив с одним folder'ом, распаровка которого равна unpackBytes. Возвращает
-  // streamsInfo и packed-слайс для прямого вызова TryDecodeBcj2InputStreamsToArrays (BCJ2 RES-002 :1462).
+  // C10: a real BCJ2 archive with one folder whose unpacked size equals unpackBytes. Returns
+  // streamsInfo and the packed slice for a direct TryDecodeBcj2InputStreamsToArrays call (BCJ2 RES-002 :1462).
   private static (SevenZipStreamsInfo StreamsInfo, byte[] Packed) BuildBcj2Archive(long unpackBytes)
   {
     byte[] plain = new byte[unpackBytes];
@@ -587,5 +588,35 @@ public sealed class SevenZipFolderDecoderOptionsTests
         packInfo: packInfo,
         unpackInfo: unpackInfo,
         subStreamsInfo: null);
+  }
+
+  // C10 (review M1): the BCJ2 **LZMA1** producer gate (:1770) was mutation-silent — the C10a3 test
+  // builds its fixture with SevenZipArchiveWriter.BuildBcj2Archive, which emits ONLY LZMA2 producers,
+  // so :1711 was exercised and :1770 never was. This test reuses a REAL 7-Zip fixture whose BCJ2
+  // folder has three LZMA1 producers (method 03-01-01), the shape 7-Zip produces for
+  // -m0=BCJ2 -m1=LZMA. Verified by the reviewer in both directions: passes on pristine HEAD, and
+  // fails (Expected NotSupported / Actual Ok) when :1770 is mutated back to the raw constant.
+  [Fact]
+  public void C10_Bcj2Lzma1ProducerSite_HonoursLoweredCodecLimit()
+  {
+    byte[] archive = ReadTestDataBytes("../TestData/Real/bcj2_solid_a_empty_b_lzma_d1m_mhc.7z");
+    var reader = new SevenZipArchiveReader();
+    Assert.Equal(SevenZipArchiveReadResult.Ok, reader.Read(archive, out _));
+    SevenZipStreamsInfo streamsInfo = reader.Header!.Value.StreamsInfo;
+    byte[] packed = reader.PackedStreams.ToArray();
+
+    Assert.Equal(SevenZipFolderDecodeResult.Ok, SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, SevenZipDecodeOptions.Default, out _));
+
+    Assert.Equal(SevenZipFolderDecodeResult.NotSupported, SevenZipFolderDecoder.DecodeFolderToArray(
+        streamsInfo, packed, 0, new SevenZipDecodeOptions { MaxCodecBufferBytes = 8 * 1024 }, out _));
+  }
+
+  private static byte[] ReadTestDataBytes(
+      string relativePathFromThisFolder,
+      [CallerFilePath] string callerFile = "")
+  {
+    string dir = Path.GetDirectoryName(callerFile)!;
+    return File.ReadAllBytes(Path.GetFullPath(Path.Combine(dir, relativePathFromThisFolder)));
   }
 }

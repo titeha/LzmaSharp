@@ -368,7 +368,12 @@ public sealed class ZipReaderTests
 
     var res = ZipReader.Read(zip, new ZipReadOptions { MaxUnpackBytes = 1024 }, out _);
 
-    // With one knob both sites share the value; the per-entry site (SEC-014) also consults it.
+    // HONEST SCOPE (review m1): with one knob both sites compare against the same number, and the
+    // declared total is >= every entry the main loop reaches, so the TOTAL site binds first. Stripping
+    // the option from the per-entry site alone leaves this test green (measured by the reviewer).
+    // This test therefore pins the shared-knob refusal, NOT the per-entry wiring in isolation. The
+    // per-entry check is kept as defence in depth: the SEC-017 pre-pass stops on a malformed record
+    // and yields only a lower bound, so the per-entry site still guards that window.
     Assert.Equal(ZipReadResult.NotSupported, res);
   }
 

@@ -35,7 +35,8 @@ public static class ZipReader
   // разреженные данные). Прогон: 260 МиБ нулей → compSize 265 029 Б, ratio 1028,7:1.
   private const long DeflateMaxAmplification = 1032;
 
-  // Существующая перегрузка сохраняется и делегирует к новой с опциями по умолчанию.
+  /// <inheritdoc cref="Read(ReadOnlySpan{byte}, ZipReadOptions, out ZipEntry[])"/>
+  /// <remarks>Действует политика памяти по умолчанию (<see cref="ZipReadOptions.Default"/>).</remarks>
   public static ZipReadResult Read(ReadOnlySpan<byte> archive, out ZipEntry[] entries)
     => Read(archive, ZipReadOptions.Default, out entries);
 
