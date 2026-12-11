@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Text;
+using Lzma.Core.Checksums;
 using Lzma.Core.SevenZip;
 using Xunit;
 
@@ -181,8 +183,8 @@ public sealed class SevenZipArchiveDecoderPartialExtractTests
   // selected files are byte-equal and the unselected ones do not exist.
   // HONEST SCOPE (C9 review MAJOR-2): this does NOT pin R4 end-to-end. The reviewer disabled CRC
   // validation for fixed targets in a scratch copy and this test stayed green; only the writer-level
-  // T0_StreamNull_CrcStillValidated_R4 catches that. A caller-side R4 regression (corrupt the declared
-  // CRC of an UNSELECTED substream and expect InvalidData) is still missing — tracked as a follow-up.
+  // T0_StreamNull_CrcStillValidated_R4 catches that. The caller-side R4 regression is covered by
+  // Solid_UnselectedSubstreamCrcCorrupted_StreamPath_InvalidData below (T4-2).
   [Fact]
   public void Solid_MixedSelection_StreamPath_SelectedByteEqual_UnselectedAbsent()
   {
@@ -203,5 +205,87 @@ public sealed class SevenZipArchiveDecoderPartialExtractTests
       Assert.False(File.Exists(Path.Combine(dest, "c")));
     }
     finally { if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true); }
+  }
+
+  // T4-2 (C9 review follow-up): caller-side R4 regression. The declared CRC of an UNSELECTED
+  // substream is corrupted, so the folder still decodes and the selected files are still routed to
+  // disk, but the Stream.Null segment must fail its CRC check and the whole extraction must refuse
+  // with InvalidData. Both header CRCs are recomputed after the edit, so the refusal cannot come
+  // from a signature/NextHeader guard — only from the substream CRC check in the caller
+  // (SevenZipArchiveDecoder: routing.CrcMismatch). The untouched control proves the fixture is valid.
+  [Fact]
+  public void Solid_UnselectedSubstreamCrcCorrupted_StreamPath_InvalidData()
+  {
+    byte[] a = Text("alpha payload"), b = Text("beta payload selected"), c = Text("gamma payload"), d = Text("delta payload");
+    byte[][] data = [a, b, c, d];
+    byte[] archive = BuildSolid(("a", a), ("b", b), ("c", c), ("d", d));
+
+    string control = NewTempDir();
+    try
+    {
+      using var controlMs = new MemoryStream(archive, writable: false);
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          controlMs, SevenZipDecodeOptions.Default, control, overwrite: false,
+          null, default, null, name => name == "b" || name == "d"));
+      Assert.Equal(b, File.ReadAllBytes(Path.Combine(control, "b")));
+      Assert.Equal(d, File.ReadAllBytes(Path.Combine(control, "d")));
+    }
+    finally { if (Directory.Exists(control)) Directory.Delete(control, recursive: true); }
+
+    // Corrupt the declared CRC of "a" (index 0) — an UNSELECTED substream routed to Stream.Null.
+    byte[] corrupted = CorruptSubstreamCrc(archive, data, corruptIndex: 0);
+
+    string dest = NewTempDir();
+    try
+    {
+      using var ms = new MemoryStream(corrupted, writable: false);
+      Assert.Equal(SevenZipArchiveDecodeResult.InvalidData, SevenZipArchiveDecoder.ExtractToDirectoryFromStream(
+          ms, SevenZipDecodeOptions.Default, dest, overwrite: false,
+          null, default, null, name => name == "b" || name == "d"));
+    }
+    finally { if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true); }
+  }
+
+  // Finds the SubStreamsInfo CRC array (kCRC + AllAreDefined=1 + one UINT32 LE per substream),
+  // verifies it against the real per-file CRCs, flips one entry, then recomputes NextHeaderCrc and
+  // StartHeaderCrc so the archive stays structurally valid and only the declared substream CRC is wrong.
+  private static byte[] CorruptSubstreamCrc(byte[] archive, byte[][] fileData, int corruptIndex)
+  {
+    uint[] expected = fileData.Select(x => Crc32.Compute(x)).ToArray();
+    int crcBytes = expected.Length * 4;
+
+    int found = -1;
+    for (int i = 0; i + 2 + crcBytes <= archive.Length; i++)
+    {
+      if (archive[i] != SevenZipNid.Crc || archive[i + 1] != 0x01)
+        continue;
+      bool match = true;
+      for (int k = 0; k < expected.Length; k++)
+        if (BinaryPrimitives.ReadUInt32LittleEndian(archive.AsSpan(i + 2 + k * 4, 4)) != expected[k])
+        {
+          match = false;
+          break;
+        }
+      if (match)
+      {
+        found = i + 2;
+        break;
+      }
+    }
+    Assert.True(found >= 0, "SubStreamsInfo CRC array not found — fixture layout changed.");
+
+    byte[] result = (byte[])archive.Clone();
+    BinaryPrimitives.WriteUInt32LittleEndian(
+        result.AsSpan(found + corruptIndex * 4, 4), expected[corruptIndex] ^ 0xFFFFFFFFu);
+
+    // Signature header: NextHeaderOffset at 12, NextHeaderSize at 20, NextHeaderCrc at 28,
+    // StartHeaderCrc at 8 (CRC of bytes 12..31).
+    ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(result.AsSpan(12, 8));
+    ulong size = BinaryPrimitives.ReadUInt64LittleEndian(result.AsSpan(20, 8));
+    int headerStart = SevenZipSignatureHeader.Size + (int)offset;
+    BinaryPrimitives.WriteUInt32LittleEndian(
+        result.AsSpan(28, 4), Crc32.Compute(result.AsSpan(headerStart, (int)size)));
+    BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8, 4), Crc32.Compute(result.AsSpan(12, 20)));
+    return result;
   }
 }
