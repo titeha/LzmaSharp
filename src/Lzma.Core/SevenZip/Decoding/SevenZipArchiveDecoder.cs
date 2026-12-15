@@ -1496,7 +1496,9 @@ public static partial class SevenZipArchiveDecoder
     if (destinationDirectory is null)
       return SevenZipArchiveDecodeResult.InvalidData;
 
-    // Читаем ТОЛЬКО структуру архива из потока (сигнатура + next-header) — без packed-данных.
+    // Читаем структуру архива из потока (сигнатура + next-header). Для EncodedHeader материализуется
+    // также packed-регион самого заголовка и распакованный заголовок — в пределах действующей
+    // политики и с учётом options; packed-данные ФАЙЛОВ не загружаются.
     SevenZipArchiveDecodeResult headerRes = SevenZipArchiveStreamReader.ReadHeader(
         archive, options, out SevenZipHeader header, out long packedBaseOffset);
     if (headerRes != SevenZipArchiveDecodeResult.Ok)
