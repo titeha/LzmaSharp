@@ -476,6 +476,68 @@ public sealed class ZipReaderTests
     return ms.ToArray();
   }
 
+  // SEC-017b (Opus 5.5 audit): a forged compSize in the central directory must not raise the total
+  // limit. SumDeclaredSizes accumulates compSize without checking it against the archive length, and
+  // the limit is derived from that sum: min(1 GiB, max(256 MiB, 1032 * packedTotal)). A last record
+  // claiming 1 MiB of packed data that does not exist lifts the cap to 1 GiB, so the pre-pass lets the
+  // declared total through and the main loop allocates for the earlier entries before the forged
+  // record is rejected by TryReadLocalData.
+  //
+  // Cheap by construction: 300 entries declare 1 MiB each (300 MiB total > the 256 MiB floor), but the
+  // main loop stops at the FIRST entry (written != uncompSize), so the unfixed code allocates ~1 MiB,
+  // not 300 MiB. The fixed code refuses in the pre-pass with no large allocation at all.
+  [Fact]
+  public void Read_ForgedCompSize_DoesNotRaiseTotalLimit()
+  {
+    const int entryCount = 300;
+    const uint oneMb = 1u << 20;
+
+    var files = new (string Name, byte[] Content)[entryCount];
+    for (int i = 0; i < entryCount; i++)
+      files[i] = ($"f{i}.txt", new byte[64]);
+    byte[] zip = BclCreateZip(files, CompressionLevel.Optimal);
+
+    for (int i = 0; i < entryCount; i++)
+      zip = PatchUncompSizeAt(zip, i, oneMb);
+
+    // Forge the packed size of the LAST record: 1 MiB claimed, no such data in the archive.
+    zip = PatchCompSizeAt(zip, entryCount - 1, oneMb);
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    var res = ZipReader.Read(zip, out _);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+    // The pre-pass must refuse on the declared total, before any large allocation.
+    Assert.Equal(ZipReadResult.NotSupported, res);
+    Assert.True(allocated < oneMb, $"allocated {allocated} bytes — the forged compSize lifted the cap");
+  }
+
+  // SEC-017b: patch compSize (central record offset +20) of the N-th entry, found by signature
+  // 0x02014b50. Mirrors PatchUncompSizeAt; the local header is left untouched on purpose, so the
+  // forged claim is not backed by real data.
+  private static byte[] PatchCompSizeAt(byte[] zip, int entryIndex, uint compSize)
+  {
+    Span<byte> centralSignature = stackalloc byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(centralSignature, 0x02014b50);
+
+    int found = -1;
+    Span<byte> archive = zip;
+    for (int i = 0; i + 4 <= archive.Length; i++)
+    {
+      if (centralSignature.SequenceEqual(archive.Slice(i, 4)))
+      {
+        found++;
+        if (found == entryIndex)
+        {
+          BinaryPrimitives.WriteUInt32LittleEndian(archive.Slice(i + 20, 4), compSize);
+          return zip;
+        }
+      }
+    }
+
+    throw new InvalidOperationException($"Central directory record {entryIndex} not found.");
+  }
+
   private static byte[] MakePseudoRandom(int length, int seed)
   {
     var random = new Random(seed);

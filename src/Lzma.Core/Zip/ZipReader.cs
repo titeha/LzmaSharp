@@ -73,6 +73,17 @@ public static class ZipReader
     // поведения. Отказ здесь бесплатный: ни аллокаций, ни работы декодера ещё не было.
     SumDeclaredSizes(archive, pos, totalEntries, out long packedTotal, out long declaredTotal);
 
+    // SEC-017b: packed-данные физически лежат внутри архива, поэтому их сумма не может превышать
+    // длину архива. Без этого ограничения поддельный compSize в центральном каталоге (реальных данных
+    // нет) поднимает планку предела до Cap: планка выводится из packedTotal, и запись, которую основной
+    // цикл позже отклонит через TryReadLocalData, успевает пропустить сумму через предварительный
+    // проход — предшествующие элементы получают аллокации. Для легитимного архива сумма всегда
+    // ≤ длины архива, поэтому ограничение здесь — no-op и поведение по умолчанию не меняется.
+    // Клампим на месте вызова, а не внутри SumDeclaredSizes: метод возвращает накопленное и при
+    // раннем выходе на неразобранной записи, и ограничение должно действовать на всех путях.
+    if (packedTotal > archive.Length)
+      packedTotal = archive.Length;
+
     // SEC-017 (см. выше): предел заменяется на явное значение опции, если оно задано.
     if (declaredTotal > (options.MaxUnpackBytes ?? Lzma.Core.SevenZip.SevenZipMemoryPolicy.GetMaxUnpackBytes(packedTotal, DeflateMaxAmplification)))
       return ZipReadResult.NotSupported;
