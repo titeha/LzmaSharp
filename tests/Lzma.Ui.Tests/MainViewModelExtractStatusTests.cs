@@ -87,8 +87,35 @@ public sealed class MainViewModelExtractStatusTests
     Assert.Equal(
         "Не удалось извлечь ZIP: ошибка записи на диск.",
         MainViewModel.ZipExtractStatus(ZipExtractResult.IOError, Destination));
-    Assert.Equal(
-        "Не удалось извлечь ZIP: небезопасный путь, конфликт имён или файл уже существует.",
-        MainViewModel.ZipExtractStatus(ZipExtractResult.InvalidData, Destination));
+  }
+
+  // m1 (branch review): ZipExtractResult.InvalidData covers TWO different causes and the enum does
+  // not distinguish them — ZipStreamExtractor returns it for corrupt/invalid archive data (negative
+  // sizes, sum overflow, bad offsets, signature mismatch), ZipExtractor for unsafe paths, duplicates
+  // and name conflicts. The message must name both; it previously asserted only the path cause, so
+  // a user of the streaming route got a wrong explanation. INTENTIONAL contract change: the previous
+  // exact wording is replaced (the old assertion lived in
+  // ZipExtractStatus_ПрежниеСостояния_ФормулировкиНеИзменились and was moved here).
+  [Fact]
+  public void ZipExtractStatus_InvalidData_NamesBothCorruptDataAndPathConflicts()
+  {
+    string message = MainViewModel.ZipExtractStatus(ZipExtractResult.InvalidData, Destination);
+
+    Assert.StartsWith("Не удалось извлечь ZIP:", message);
+    Assert.Contains("повреждены или некорректны", message);
+    Assert.Contains("небезопасен", message);
+    Assert.Contains("конфликтуют", message);
+  }
+
+  // The default branch must not invent a cause for codes it does not handle (WrongPassword is
+  // special-cased by the callers before this mapping).
+  [Fact]
+  public void ZipExtractStatus_UnhandledCode_DoesNotAssertPathConflict()
+  {
+    string message = MainViewModel.ZipExtractStatus(ZipExtractResult.WrongPassword, Destination);
+
+    Assert.StartsWith("Не удалось извлечь ZIP:", message);
+    Assert.DoesNotContain("небезопасный путь", message);
+    Assert.Contains(nameof(ZipExtractResult.WrongPassword), message);
   }
 }
