@@ -19,12 +19,24 @@ public static partial class SevenZipArchiveDecoder
   /// <see cref="SevenZipArchiveStreamReader.ReadHeader(Stream, out SevenZipHeader, out long)"/> + план извлечения.
   /// </summary>
   public static SevenZipArchiveDecodeResult ListEntriesFromStream(Stream archive, out SevenZipListedEntry[] entries)
+      => ListEntriesFromStream(archive, SevenZipDecodeOptions.Default, out entries);
+
+  /// <summary>
+  /// Читает список содержимого архива из seekable <see cref="Stream"/>, принимая настройки
+  /// декодирования. Настройки доходят до декодирования сжатого заголовка (<c>EncodedHeader</c>),
+  /// поэтому предел буфера кодека можно поднять явно.
+  /// </summary>
+  public static SevenZipArchiveDecodeResult ListEntriesFromStream(
+      Stream archive,
+      SevenZipDecodeOptions options,
+      out SevenZipListedEntry[] entries)
   {
     entries = [];
 
     ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(options);
 
-    SevenZipArchiveDecodeResult headerRes = SevenZipArchiveStreamReader.ReadHeader(archive, out SevenZipHeader header, out _);
+    SevenZipArchiveDecodeResult headerRes = SevenZipArchiveStreamReader.ReadHeader(archive, options, out SevenZipHeader header, out _);
     if (headerRes != SevenZipArchiveDecodeResult.Ok)
       return headerRes;
 
