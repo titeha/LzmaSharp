@@ -2,20 +2,10 @@ namespace Lzma.Core.SevenZip;
 
 internal static class SevenZipEncodedHeaderDecoder
 {
-  public static SevenZipArchiveReadResult TryDecode(
-    ReadOnlySpan<byte> nextHeaderBytes,
-    ReadOnlySpan<byte> packedStreams,
-    out byte[] decodedHeaderBytes,
-    out SevenZipHeader decodedHeader)
-  {
-    return TryDecode(
-        nextHeaderBytes: nextHeaderBytes,
-        packedStreams: packedStreams,
-        options: SevenZipDecodeOptions.Default,
-        decodedHeaderBytes: out decodedHeaderBytes,
-        decodedHeader: out decodedHeader);
-  }
-
+  // M11 (дизайн-ревью m6): удобная перегрузка без параметра настроек удалена. Она молча использовала
+  // SevenZipDecodeOptions.Default, поэтому любой будущий вызывающий, выбравший её, получил бы маршрут
+  // без opt-in — ровно тот дефект, который m6 закрыл на SevenZipArchiveInspector. Настройки теперь
+  // обязательны.
   public static SevenZipArchiveReadResult TryDecode(
     ReadOnlySpan<byte> nextHeaderBytes,
     ReadOnlySpan<byte> packedStreams,
