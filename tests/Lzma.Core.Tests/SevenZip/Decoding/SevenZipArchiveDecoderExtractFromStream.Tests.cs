@@ -278,6 +278,13 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
         Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
       // MINOR-1 (C9 review): maxTmp was accumulated but never asserted, leaving reports outside the
       // mid-decode window unbounded. Measured peak is 1; <= 2 keeps one unit of platform tolerance.
+      // Opus 5.5 audit: the upper bound alone is VACUOUS when the probe detects nothing — 0 <= 2
+      // passes and proves nothing. On kernel-Windows the FileShare.None probe is reliable, so also
+      // require a LOWER bound: at least one staged output file must be seen open during decoding.
+      // On POSIX the probe may legitimately detect nothing, so the lower bound is Windows-only
+      // (repo convention: the FileShare.None skip in SevenZipExtractTransactional.Tests.cs).
+      if (OperatingSystem.IsWindows())
+        Assert.True(maxTmp >= 1, $"probe detected no open file at all (maxTmp={maxTmp}) — metric is not discriminating");
       Assert.True(maxTmp <= 2, $"max open tmp over ALL reports={maxTmp}");
     }
     finally { TryDeleteTree(dest); }
@@ -319,6 +326,10 @@ public sealed class SevenZipArchiveDecoderExtractFromStreamTests
         Assert.True(tmp <= 2, $"mid-decode report processed={processed}/{total}: tmpCount={tmp}");
       // MINOR-1 (C9 review): maxTmp was accumulated but never asserted, leaving reports outside the
       // mid-decode window unbounded. Measured peak is 1; <= 2 keeps one unit of platform tolerance.
+      // Opus 5.5 audit: lower bound added so a probe that detects nothing cannot pass vacuously.
+      // Windows-only for the same reason as in PeakOpenOutputFiles_Bounded_SpanPath.
+      if (OperatingSystem.IsWindows())
+        Assert.True(maxTmp >= 1, $"probe detected no open file at all (maxTmp={maxTmp}) — metric is not discriminating");
       Assert.True(maxTmp <= 2, $"max open tmp over ALL reports={maxTmp}");
     }
     finally { TryDeleteTree(dest); }
