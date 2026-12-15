@@ -119,6 +119,22 @@ public sealed class SevenZipArchiveInspectorTests
         SevenZipArchiveInspector.TryDescribeMethods(archive, null, null!, out _));
   }
 
+  // m6 follow-up: when the codec-buffer limit is what refused, the diagnostic must name that cause.
+  // The previous wording pointed only at multi-volume/truncated archives and sent the user the wrong
+  // way. The result code alone cannot distinguish the causes (all arrive as NotSupported), so the
+  // message lists them; this test pins that the actionable one is present. The existing multi-volume
+  // test keeps passing because the "заголовок не разобран" substring is preserved.
+  [Fact]
+  public void TryDescribeMethods_CodecBufferLimitRefusal_NamesTheLimitInDiagnostic()
+  {
+    byte[] archive = BuildEncodedHeaderArchive_Lzma2Properties37_EndMarkerOnly();
+
+    Assert.False(SevenZipArchiveInspector.TryDescribeMethods(archive, null, out string description));
+    Assert.Contains("заголовок не разобран", description);
+    Assert.Contains("(NotSupported)", description);
+    Assert.Contains("предел буфера кодека", description);
+  }
+
   // Hand-built archive: [SignatureHeader][packed header stream = single LZMA2 end marker][EncodedHeader].
   // The header folder is LZMA2 with properties byte 37 => 1.5 GiB dictionary (> 1 GiB policy, but
   // <= int.MaxValue so the representability guard passes and the POLICY is what refuses).
