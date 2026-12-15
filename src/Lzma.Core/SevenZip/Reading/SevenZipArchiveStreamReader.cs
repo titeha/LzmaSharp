@@ -20,8 +20,21 @@ public static class SevenZipArchiveStreamReader
       Stream archive,
       out SevenZipHeader header,
       out long packedBaseOffset)
+      => ReadHeader(archive, SevenZipDecodeOptions.Default, out header, out packedBaseOffset);
+
+  /// <summary>
+  /// Читает сигнатуру и next-header из <paramref name="archive"/>, принимая настройки декодирования.
+  /// Поддерживает и обычный Header, и EncodedHeader (сжатый заголовок): packed-регион самого заголовка
+  /// читается из потока и ограничивается политикой памяти до аллокации.
+  /// </summary>
+  public static SevenZipArchiveDecodeResult ReadHeader(
+      Stream archive,
+      SevenZipDecodeOptions options,
+      out SevenZipHeader header,
+      out long packedBaseOffset)
   {
     ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(options);
 
     header = default;
     packedBaseOffset = SevenZipSignatureHeader.Size;
@@ -70,7 +83,7 @@ public static class SevenZipArchiveStreamReader
     }
 
     if (kind != SevenZipNextHeaderKind.Header)
-      return SevenZipArchiveDecodeResult.NotSupported; // EncodedHeader (mhe) — потоково пока не читаем
+      return ReadEncodedHeader(archive, nextHeader, nextHeaderPos, options, out header);
 
     // 4) Парсим обычный Header (StreamsInfo/FilesInfo).
     return SevenZipHeaderReader.TryRead(nextHeader, out header, out _) switch
@@ -81,6 +94,74 @@ public static class SevenZipArchiveStreamReader
       _ => SevenZipArchiveDecodeResult.InvalidData,
     };
   }
+
+  // RH1: чтение EncodedHeader потоковым маршрутом. Порядок проверок предписан дизайн-ревью
+  // (.agent/reports/READHEADER_DESIGN_REVIEW_deepseek-flash.md §2.2) и обязателен: все отказы по
+  // недоверенным размерам наступают ДО аллокации и ДО чтения packed-региона из потока.
+  private static SevenZipArchiveDecodeResult ReadEncodedHeader(
+      Stream archive,
+      byte[] nextHeader,
+      long nextHeaderPos,
+      SevenZipDecodeOptions options,
+      out SevenZipHeader header)
+  {
+    header = default;
+
+    // 1) Разбор раскладки без чтения packed-данных — общий helper с in-memory маршрутом,
+    //    чтобы политика разбора не дублировалась.
+    SevenZipArchiveReadResult layout = SevenZipEncodedHeaderDecoder.TryParseLayout(
+        nextHeader, out SevenZipStreamsInfo streamsInfo, out ulong packPos, out ulong packSize);
+    if (layout != SevenZipArchiveReadResult.Ok)
+      return MapHeaderReadResult(layout);
+
+    // 2) Containment против длины packed-области (точный эквивалент in-memory PackedStreams.Length),
+    //    вычитанием — без переполнения. НЕ против archive.Length: иначе недоверенный заголовок смог бы
+    //    указать регион в области next-header, и паритет результатов двух маршрутов нарушился бы.
+    long packedLength = nextHeaderPos - SevenZipSignatureHeader.Size;
+    ulong packedLen = (ulong)packedLength;
+    if (packPos > packedLen)
+      return SevenZipArchiveDecodeResult.InvalidData;
+    if (packSize > packedLen - packPos)
+      return SevenZipArchiveDecodeResult.InvalidData;
+
+    // 3) Представимость int нужна только для РАЗМЕРА аллокации. packPos НЕ ограничиваем int.MaxValue:
+    //    регион читается по long-смещению, а в декодер передаётся уже вырезанный регион с PackPos = 0.
+    //    Во всех измеренных фикстурах packed-регион заголовка лежит В КОНЦЕ packed-области, поэтому
+    //    у легитимного архива > 2 ГиБ packPos почти наверняка > int.MaxValue — копирование in-memory
+    //    guard'а оставило бы дефект для тех самых больших архивов, ради которых маршрут существует.
+    if (packSize > int.MaxValue)
+      return SevenZipArchiveDecodeResult.NotSupported;
+
+    // 4) Предел памяти — действующая политика RES-002 (эффективный потолок по умолчанию 1 ГиБ),
+    //    opt-in MaxInMemoryFolderUnpackBytes. Новой константы не вводим.
+    if ((long)packSize > SevenZipMemoryPolicy.ResolveMaxUnpackBytes((long)packSize, options))
+      return SevenZipArchiveDecodeResult.NotSupported;
+
+    // 5) Форма заголовка — дешёвые O(1) проверки только по next-header, до аллокации.
+    SevenZipArchiveReadResult shape = SevenZipEncodedHeaderDecoder.ValidateFolderShape(streamsInfo);
+    if (shape != SevenZipArchiveReadResult.Ok)
+      return MapHeaderReadResult(shape);
+
+    // 6) Только теперь аллокация и чтение региона. Смещение безопасно: packPos <= packedLength,
+    //    значит 32 + packPos <= nextHeaderPos.
+    byte[] packedRegion = new byte[(int)packSize];
+    archive.Position = SevenZipSignatureHeader.Size + (long)packPos;
+    if (!TryReadFully(archive, packedRegion))
+      return SevenZipArchiveDecodeResult.NeedMoreData;
+
+    // 7) Декодирование с options; пределы RES-002/RES-003 и opt-in C10 применяются внутри.
+    SevenZipArchiveReadResult decoded = SevenZipEncodedHeaderDecoder.TryDecodePackedRegion(
+        streamsInfo, packedRegion, options, out _, out header);
+    return MapHeaderReadResult(decoded);
+  }
+
+  private static SevenZipArchiveDecodeResult MapHeaderReadResult(SevenZipArchiveReadResult result) => result switch
+  {
+    SevenZipArchiveReadResult.Ok => SevenZipArchiveDecodeResult.Ok,
+    SevenZipArchiveReadResult.NotSupported => SevenZipArchiveDecodeResult.NotSupported,
+    SevenZipArchiveReadResult.NeedMoreInput => SevenZipArchiveDecodeResult.NeedMoreData,
+    _ => SevenZipArchiveDecodeResult.InvalidData,
+  };
 
   private static bool TryReadFully(Stream stream, Span<byte> buffer)
   {

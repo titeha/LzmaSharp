@@ -16,7 +16,7 @@ public static partial class SevenZipArchiveDecoder
   /// <summary>
   /// Читает СПИСОК содержимого архива из seekable <see cref="Stream"/> (имена/каталоги/размеры) БЕЗ
   /// распаковки данных — для обзора архивов больше 2 ГиБ. Использует
-  /// <see cref="SevenZipArchiveStreamReader.ReadHeader"/> + план извлечения.
+  /// <see cref="SevenZipArchiveStreamReader.ReadHeader(Stream, out SevenZipHeader, out long)"/> + план извлечения.
   /// </summary>
   public static SevenZipArchiveDecodeResult ListEntriesFromStream(Stream archive, out SevenZipListedEntry[] entries)
   {
