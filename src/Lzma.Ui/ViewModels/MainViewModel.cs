@@ -1093,6 +1093,20 @@ public sealed class MainViewModel : ObservableObject
     }
 
     // NotSupported без пароля — возможно, архив зашифрован. Спрашиваем пароль (с повтором).
+    // M8 (MAJOR-6 ревью ветки): NotSupported сам по себе НЕ означает шифрование — так же отказывают
+    // легитимные архивы, превысившие предел памяти (RES-002/RES-003). Прежде чем спрашивать пароль,
+    // смотрим методы архива: без видимого шифрования запрос был бы лишним, а объяснение — неверным.
+    string methodsWithoutPassword = await _archiveService.DescribeMethodsAsync(picked.Bytes, password: null);
+    if (!PasswordMayHelp(methodsWithoutPassword))
+    {
+      ApplyResult(picked.Name, result, entries);
+      StatusMessage = "Архив не открыт: превышен предел памяти in-memory открытия (заявленный объём "
+          + "folder'а или размер словаря кодека) либо используется неподдерживаемая возможность формата. "
+          + "Настройки для подъёма предела в приложении пока нет; такой архив можно открыть в 7-Zip.";
+      await AppendDiagnosticsAsync(picked.Bytes, password: null);
+      return;
+    }
+
     bool previousAttemptFailed = false;
 
     while (true)
@@ -1232,6 +1246,22 @@ public sealed class MainViewModel : ObservableObject
     StatusMessage = outcome.Result == ZipReadResult.NotSupported
         ? "Этот ZIP нельзя открыть потоково (шифрование или метод сжатия, кроме Store/Deflate)."
         : "Не удалось открыть ZIP: файл повреждён или не является поддерживаемым ZIP-архивом.";
+  }
+
+  // M8: пароль может помочь, только если шифрование видно либо причину установить нельзя.
+  // Пустое/недоступное описание и неразобранный заголовок трактуются консервативно (запрос пароля
+  // сохраняется): зашифрованный заголовок без пароля не читается, и отказать в запросе значило бы
+  // сломать открытие таких архивов. Маркеры — имена методов из SevenZipArchiveInspector.MethodName.
+  private static bool PasswordMayHelp(string methodsDescription)
+  {
+    if (string.IsNullOrEmpty(methodsDescription))
+      return true;
+
+    if (methodsDescription.Contains("заголовок не разобран", StringComparison.Ordinal))
+      return true;
+
+    return methodsDescription.Contains("AES-256", StringComparison.Ordinal)
+        || methodsDescription.Contains("ГОСТ", StringComparison.Ordinal);
   }
 
   // Дополняет сообщение об ошибке списком методов архива (что именно не поддержано).
