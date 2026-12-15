@@ -117,9 +117,17 @@ public sealed class SevenZipNextHeaderReader
   }
 
   /// <summary>
-  /// Считанные байты NextHeader. Допустимо читать только после результата <see cref="SevenZipNextHeaderReadResult.Ok"/>.
+  /// Считанные байты NextHeader. Полный заголовок доступен после результата
+  /// <see cref="SevenZipNextHeaderReadResult.Ok"/>; до него возвращаются фактически полученные байты
+  /// (как у <see cref="PackedStreams"/>), а не заявленная длина.
   /// </summary>
-  public ReadOnlyMemory<byte> NextHeader => _nextHeader.AsMemory(0, _nextHeaderTarget);
+  /// <remarks>
+  /// Срез по фактически заполненному, а не по заявленной цели: после SEC-013 буфер растёт лениво,
+  /// поэтому до заполнения он короче цели, и срез по цели бросал
+  /// <see cref="ArgumentOutOfRangeException"/> из публичного свойства. После Ok заполнено совпадает
+  /// с целью, поэтому нормальный путь не меняется.
+  /// </remarks>
+  public ReadOnlyMemory<byte> NextHeader => _nextHeader.AsMemory(0, _nextHeaderFilled);
 
   /// <summary>
   /// Байты между сигнатурным заголовком и NextHeader (упакованные данные архива).

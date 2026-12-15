@@ -236,6 +236,44 @@ public sealed class SevenZipNextHeaderReaderLimitsAndResetTests
       $"Алокация {(after - before)} байт превышила лимит {limit}: возможный избыточный рост");
   }
 
+  // SEC-013b (Opus 5.5 audit): NextHeader must slice by the bytes actually filled, like its neighbour
+  // PackedStreams, not by the declared target. After SEC-013 made the buffer grow lazily, reading the
+  // property before Ok throws ArgumentOutOfRangeException whenever the buffer is shorter than the
+  // declared target. In 1.3.0 the buffer was eagerly allocated to that size, so the same read returned
+  // zero-filled bytes. The class is public, so this changed the published contract. The documented
+  // precondition ("read only after Ok") still holds; after Ok filled == target, so the normal path is
+  // unchanged. A property that throws on a partly filled buffer is the defect being closed here.
+  [Fact]
+  public void NextHeader_BeforeOk_ReturnsFilledBytes_InsteadOfThrowing()
+  {
+    // Declared target far larger than anything received: the property must not throw.
+    var empty = new SevenZipNextHeaderReader();
+    byte[] sigOnly = BuildSignatureHeaderOnly(
+        nextHeaderOffset: 0,
+        nextHeaderSize: 0x7FFFFFFFUL,
+        nextHeaderCrc: 0);
+    Assert.Equal(SevenZipNextHeaderReadResult.NeedMoreInput, empty.Read(sigOnly, out _));
+    Assert.Equal(0, empty.NextHeader.Length);
+    Assert.Equal(0, empty.PackedStreams.Length);
+
+    // Partial fill: exactly the bytes received so far, and their content.
+    byte[] nextHeader = new byte[64];
+    for (int i = 0; i < nextHeader.Length; i++)
+      nextHeader[i] = (byte)(i + 1);
+    byte[] file = Build7zFile(nextHeaderOffset: 0, nextHeader);
+
+    var reader = new SevenZipNextHeaderReader();
+    var res = reader.Read(file.AsSpan(0, SevenZipSignatureHeader.Size + 10), out _);
+    Assert.Equal(SevenZipNextHeaderReadResult.NeedMoreInput, res);
+    Assert.Equal(10, reader.NextHeader.Length);
+    Assert.True(reader.NextHeader.Span.SequenceEqual(nextHeader.AsSpan(0, 10)));
+
+    // After the rest arrives and the result is Ok, the property still exposes the whole header.
+    Assert.Equal(SevenZipNextHeaderReadResult.Ok, reader.Read(file.AsSpan(SevenZipSignatureHeader.Size + 10), out _));
+    Assert.Equal(nextHeader.Length, reader.NextHeader.Length);
+    Assert.True(reader.NextHeader.Span.SequenceEqual(nextHeader));
+  }
+
   private static byte[] BuildSignatureHeaderOnly(
     ulong nextHeaderOffset,
     ulong nextHeaderSize,
