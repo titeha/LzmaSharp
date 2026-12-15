@@ -6,15 +6,18 @@ namespace Lzma.Core.SevenZip;
 
 /// <summary>
 /// Читает СТРУКТУРУ 7z-архива (сигнатуру + next-header) из seekable <see cref="Stream"/>, НЕ загружая
-/// packed-данные в память — это позволяет ОТКРЫТЬ архив больше 2 ГиБ (метаданные малы). Сами packed-
-/// данные декодируются отдельно, потоково (по offset/размеру из <see cref="SevenZipHeader"/>).
+/// packed-данные ФАЙЛОВ в память: метаданные — next-header, а для EncodedHeader также packed-регион
+/// самого заголовка и распакованный заголовок — материализуются в памяти в пределах действующей
+/// политики; packed-данные файлов декодируются отдельно, потоково (по offset/размеру из
+/// <see cref="SevenZipHeader"/>). Это позволяет открывать архивы больше 2 ГиБ, пока метаданные
+/// укладываются в действующий предел памяти.
 /// </summary>
 public static class SevenZipArchiveStreamReader
 {
   /// <summary>
-  /// Читает сигнатуру и next-header из <paramref name="archive"/>. Packed-данные начинаются со
-  /// смещения <paramref name="packedBaseOffset"/> (сразу после сигнатуры). Поддерживается обычный
-  /// Header (наш writer его и пишет); EncodedHeader (mhe) пока — <see cref="SevenZipArchiveDecodeResult.NotSupported"/>.
+  /// То же с <see cref="SevenZipDecodeOptions.Default"/>; см. четырёхпараметрную перегрузку.
+  /// Поддерживаются обычный Header и EncodedHeader (mhe). Packed-данные файлов начинаются со смещения
+  /// <paramref name="packedBaseOffset"/> (сразу после сигнатуры).
   /// </summary>
   public static SevenZipArchiveDecodeResult ReadHeader(
       Stream archive,
@@ -23,10 +26,20 @@ public static class SevenZipArchiveStreamReader
       => ReadHeader(archive, SevenZipDecodeOptions.Default, out header, out packedBaseOffset);
 
   /// <summary>
-  /// Читает сигнатуру и next-header из <paramref name="archive"/>, принимая настройки декодирования.
-  /// Поддерживает и обычный Header, и EncodedHeader (сжатый заголовок): packed-регион самого заголовка
-  /// читается из потока и ограничивается политикой памяти до аллокации.
+  /// Читает сигнатуру и next-header из <paramref name="archive"/> с настройками
+  /// <paramref name="options"/>. Packed-данные файлов начинаются со смещения
+  /// <paramref name="packedBaseOffset"/> (сразу после сигнатуры). Поддерживаются обычный Header
+  /// и EncodedHeader (mhe). Для EncodedHeader packed-регион заголовка читается из потока в память
+  /// (размер берётся из недоверенного PackInfo, но ограничивается до аллокации: регион должен
+  /// лежать внутри packed-области до next-header, размер представим в int и не превышает
+  /// действующую политику in-memory распаковки folder'а, по умолчанию — до 1 ГиБ; предел
+  /// поднимается <see cref="SevenZipDecodeOptions.MaxInMemoryFolderUnpackBytes"/>), после чего
+  /// заголовок декодируется с учётом <paramref name="options"/> (включая пароль для
+  /// зашифрованного EncodedHeader). Отказ по пределу — <see cref="SevenZipArchiveDecodeResult.NotSupported"/>
+  /// до выделения памяти.
   /// </summary>
+  /// <exception cref="ArgumentNullException"><paramref name="archive"/> или
+  /// <paramref name="options"/> равны null.</exception>
   public static SevenZipArchiveDecodeResult ReadHeader(
       Stream archive,
       SevenZipDecodeOptions options,
