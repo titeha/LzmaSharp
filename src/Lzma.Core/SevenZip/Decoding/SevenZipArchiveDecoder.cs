@@ -1498,7 +1498,7 @@ public static partial class SevenZipArchiveDecoder
 
     // Читаем ТОЛЬКО структуру архива из потока (сигнатура + next-header) — без packed-данных.
     SevenZipArchiveDecodeResult headerRes = SevenZipArchiveStreamReader.ReadHeader(
-        archive, out SevenZipHeader header, out long packedBaseOffset);
+        archive, options, out SevenZipHeader header, out long packedBaseOffset);
     if (headerRes != SevenZipArchiveDecodeResult.Ok)
       return headerRes;
 
