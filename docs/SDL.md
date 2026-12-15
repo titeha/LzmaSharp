@@ -337,6 +337,12 @@
   `SevenZipDecodeOptions.MaxCodecBufferBytes` и `.MaxInMemoryFolderUnpackBytes` (7z),
   `ZipReadOptions.MaxUnpackBytes` (in-memory ZIP, один параметр на обе точки — суммарную и
   поэлементную), перегрузка конструктора `LzmaAloneIncrementalDecoder(long? maxDictionaryBytes)`.
+  После релиза 1.4.0 добавлена ещё одна форма (в main, не опубликовано): перегрузка
+  `SevenZipArchiveInspector.TryDescribeMethods(archive, password, SevenZipDecodeOptions, out description)`
+  — opt-in на маршруте инспекции, включая случай, когда сжат сам заголовок архива (`EncodedHeader`).
+  Настройки добавлены четвёртым параметром намеренно: перегрузка той же арности с
+  `SevenZipDecodeOptions` вместо `string?` дала бы CS0121 для позиционного `null`/`default` и сломала
+  бы компиляцию внешних потребителей (измерено).
   Валидация в init-аксессоре / при construction: null означает политику, значение должно быть > 0,
   буферные пределы дополнительно ограничены `int.MaxValue`. Сентинела «без предела»
   нет: потребитель задаёт явное большое число.
