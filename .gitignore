@@ -122,3 +122,18 @@ TestResult.xml
 nunit-*.xml
 PublishScripts/
 _ReSharper*/
+
+# .agent: в git идут только рабочие материалы — планы, задачи, отчёты, evidence и два корневых файла.
+# Логи, времянка (tmp/) и дампы остаются локально.
+/.agent/*
+!/.agent/plans/
+!/.agent/tasks/
+!/.agent/reports/
+!/.agent/evidence/
+!/.agent/MANUAL_TASKS.md
+!/.agent/SESSION_HANDOFF.md
+# и внутри разрешённых папок не тащим очевидный мусор
+.agent/**/*.log
+.agent/**/*.tmp
+.agent/**/*.bak
+.agent/**/*~
