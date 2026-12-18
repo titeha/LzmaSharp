@@ -14,8 +14,16 @@ public sealed class LzmaArchiveService : IArchiveService
 {
   /// <inheritdoc />
   public Task<ArchiveOpenOutcome> OpenAsync(byte[] bytes, string? password)
+      => OpenAsync(bytes, password, maxCodecBufferBytes: null, maxInMemoryFolderUnpackBytes: null);
+
+  /// <inheritdoc />
+  public Task<ArchiveOpenOutcome> OpenAsync(
+      byte[] bytes,
+      string? password,
+      long? maxCodecBufferBytes,
+      long? maxInMemoryFolderUnpackBytes)
   {
-    return Task.Run(() => WithOptions(password, options =>
+    return Task.Run(() => WithOptions(password, maxCodecBufferBytes, maxInMemoryFolderUnpackBytes, options =>
     {
       SevenZipArchiveDecodeResult result =
           SevenZipArchiveDecoder.DecodeToEntries(bytes, options, out SevenZipDecodedEntry[] entries);
@@ -600,14 +608,34 @@ public sealed class LzmaArchiveService : IArchiveService
 
   // Готовит SevenZipDecodeOptions (с паролем или без) и гарантированно освобождает пароль.
   private static T WithOptions<T>(string? password, System.Func<SevenZipDecodeOptions, T> body)
+      => WithOptions(password, maxCodecBufferBytes: null, maxInMemoryFolderUnpackBytes: null, body);
+
+  // UI1: вариант с явно поднятыми пределами. Пределы копируются в настройки ЯВНО вместе с паролем:
+  // публичная WithPassword создаёт настройки только с паролем и пределы не сохраняет, а internal-
+  // хелпер ядра, сохраняющий все свойства, виден только тестам ядра (InternalsVisibleTo), не UI.
+  // Тест UI1 фиксирует, что ОБА предела доходят до ядра.
+  private static T WithOptions<T>(
+      string? password,
+      long? maxCodecBufferBytes,
+      long? maxInMemoryFolderUnpackBytes,
+      System.Func<SevenZipDecodeOptions, T> body)
   {
     SevenZipPassword? sevenZipPassword = null;
 
     try
     {
       SevenZipDecodeOptions options = password is null
-          ? SevenZipDecodeOptions.Default
-          : SevenZipDecodeOptions.WithPassword(sevenZipPassword = SevenZipPassword.FromString(password));
+          ? new SevenZipDecodeOptions
+          {
+            MaxCodecBufferBytes = maxCodecBufferBytes,
+            MaxInMemoryFolderUnpackBytes = maxInMemoryFolderUnpackBytes,
+          }
+          : new SevenZipDecodeOptions
+          {
+            Password = sevenZipPassword = SevenZipPassword.FromString(password),
+            MaxCodecBufferBytes = maxCodecBufferBytes,
+            MaxInMemoryFolderUnpackBytes = maxInMemoryFolderUnpackBytes,
+          };
 
       return body(options);
     }

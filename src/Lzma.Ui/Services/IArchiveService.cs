@@ -60,6 +60,24 @@ public interface IArchiveService
   Task<ArchiveOpenOutcome> OpenAsync(byte[] bytes, string? password);
 
   /// <summary>
+  /// Открывает архив в память с ЯВНО поднятыми пределами памяти — явный выбор пользователя
+  /// (диалог подъёма предела). <see langword="null"/> в пределе означает действующую политику.
+  /// Подъём предела снимает соответствующую защиту от неограниченной аллокации по недоверенным
+  /// данным для этого значения.
+  /// </summary>
+  /// <remarks>
+  /// Реализация по умолчанию — <see cref="SevenZipArchiveDecodeResult.NotSupported"/> (шов
+  /// подключается только в боевой службе), чтобы тестовые подстановки не компилировались молча
+  /// с проигнорированными пределами. Боевая служба передаёт оба предела в ядро вместе с паролем.
+  /// </remarks>
+  Task<ArchiveOpenOutcome> OpenAsync(
+      byte[] bytes,
+      string? password,
+      long? maxCodecBufferBytes,
+      long? maxInMemoryFolderUnpackBytes)
+      => Task.FromResult(new ArchiveOpenOutcome(SevenZipArchiveDecodeResult.NotSupported, []));
+
+  /// <summary>
   /// Открывает (распаковывает) ZIP-архив в память: разбирает центральный каталог и распаковывает
   /// содержимое методами Store/Deflate с проверкой CRC. ZIP64/шифрование/прочие методы →
   /// <see cref="ZipReadResult.NotSupported"/>. Реализация по умолчанию — <c>NotSupported</c>
