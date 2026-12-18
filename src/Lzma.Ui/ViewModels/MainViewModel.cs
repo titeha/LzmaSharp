@@ -2164,6 +2164,18 @@ public sealed class MainViewModel : ObservableObject
     {
       StatusMessage = "Операция отменена.";
     }
+    catch (Exception ex)
+    {
+      // SEC-015: граница команды. Измерено на Ti-Soft.MvvmUtilites 1.0.0: при вызове через
+      // ICommand.Execute (так вызывает UI-фреймворк по кнопке) исключение из async-тела НЕ
+      // пробрасывается вызывающему, а перевыбрасывается на пуле потоков через Task.ThrowAsync →
+      // AppDomain.UnhandledException с IsTerminating=True, то есть ПРОЦЕСС ЗАВЕРШАЕТСЯ.
+      // Через await ExecuteAsync() исключение ловится, но UI идёт путём Execute. Поэтому любая
+      // непредвиденная ошибка (включая OutOfMemoryException/OverflowException на недоверенном
+      // архиве) должна останавливаться здесь, а не ронять приложение. Отмена обработана выше
+      // отдельно и сюда не попадает. Ошибка не глотается молча: тип показывается в статусе.
+      StatusMessage = UnexpectedFailureStatus(ex);
+    }
     finally
     {
       _operationClock.Stop();
@@ -2187,11 +2199,22 @@ public sealed class MainViewModel : ObservableObject
     {
       await open();
     }
+    catch (Exception ex)
+    {
+      // SEC-015: та же граница команды, что и в RunOperationAsync (измеренное завершение процесса
+      // при ICommand.Execute). Открытие не отменяемо, отдельного catch на отмену здесь нет.
+      StatusMessage = UnexpectedFailureStatus(ex);
+    }
     finally
     {
       IsOpening = false;
     }
   }
+
+  // SEC-015: честное сообщение о непредвиденной ошибке. Причину не выдумываем: показываем тип
+  // исключения, чтобы пользователь и диагностика видели факт, а не догадку.
+  private static string UnexpectedFailureStatus(Exception ex)
+      => $"Операция не завершена: непредвиденная ошибка ({ex.GetType().Name}).";
 
   // Открытие зашифрованного архива отменено пользователем.
   internal void ShowPasswordCancelled()
