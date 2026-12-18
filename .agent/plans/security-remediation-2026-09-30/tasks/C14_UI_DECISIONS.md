@@ -9,7 +9,7 @@
   `TryBeginEntry`, `TryWrite` (всё-или-ничего), `RemainingBytes`, `WrittenBytes`, `MaxBytes`,
   `MaxEntries`. **Подключён per-entry** в `ZipStreamExtractor.cs:197,:257` (шаг C7) — то есть как
   счётчик останова вывода элемента, а НЕ как бюджет операции.
-- Действующие пределы today: per-folder in-memory (RES-002, `MaxInMemoryFolderUnpackBytes`),
+- Действующие пределы на сейчас: per-folder in-memory (RES-002, `MaxInMemoryFolderUnpackBytes`),
   per-codec-buffer (RES-003, `MaxCodecBufferBytes`), per-entry ZIP (SEC-014), суммарный in-memory ZIP
   (SEC-017 + кламп `1d7953d`), потоковый packed-регион заголовка (RH1).
 - **Абсолютного потолка операции нет**: против огромного ЗАЯВЛЕННОГО объёма остаётся best-effort
