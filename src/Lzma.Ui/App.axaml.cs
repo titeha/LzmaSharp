@@ -31,6 +31,7 @@ public partial class App : Application
             var saveFilePicker = new AvaloniaSaveFilePicker(window);
             var sourceFolderPicker = new AvaloniaSourceFolderPicker(window);
             var createPasswordPrompt = new AvaloniaCreatePasswordPrompt(window);
+            var limitPrompt = new AvaloniaLimitPrompt(window);
             var fileSystemBrowser = new DesktopFileSystemBrowser();
             window.DataContext = new MainViewModel(
                 picker,
@@ -41,7 +42,8 @@ public partial class App : Application
                 saveFilePicker,
                 sourceFolderPicker,
                 createPasswordPrompt,
-                fileSystemBrowser);
+                fileSystemBrowser,
+                limitPrompt);
             desktop.MainWindow = window;
         }
 

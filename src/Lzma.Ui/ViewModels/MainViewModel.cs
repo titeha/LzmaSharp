@@ -32,6 +32,9 @@ public sealed class MainViewModel : ObservableObject
   private readonly ISaveFilePicker? _saveFilePicker;
   private readonly ICreatePasswordPrompt? _createPasswordPrompt;
   private readonly IFileSystemBrowser? _fileSystemBrowser;
+  // UI2: диалог явного подъёма предела памяти; null — диалог недоступен (тесты/платформа без UI),
+  // тогда отказ по пределу показывается сообщением без подъёма.
+  private readonly ILimitPrompt? _limitPrompt;
 
   // Текущий каталог браузера ФС; null — показываем корни (диски / «Этот компьютер»).
   private string? _currentDirectory;
@@ -134,7 +137,8 @@ public sealed class MainViewModel : ObservableObject
       ISaveFilePicker? saveFilePicker,
       ISourceFolderPicker? sourceFolderPicker,
       ICreatePasswordPrompt? createPasswordPrompt = null,
-      IFileSystemBrowser? fileSystemBrowser = null)
+      IFileSystemBrowser? fileSystemBrowser = null,
+      ILimitPrompt? limitPrompt = null)
   {
     _picker = picker;
     _passwordPrompt = passwordPrompt;
@@ -145,6 +149,7 @@ public sealed class MainViewModel : ObservableObject
     _sourceFolderPicker = sourceFolderPicker;
     _createPasswordPrompt = createPasswordPrompt;
     _fileSystemBrowser = fileSystemBrowser;
+    _limitPrompt = limitPrompt;
     _current = _root;
     OpenCommand = new AsyncRelayCommand(OpenAsync);
     OpenArchiveFileCommand = new AsyncRelayCommand(OpenArchiveFileAsync, () => !IsOperating, this);
@@ -1099,10 +1104,40 @@ public sealed class MainViewModel : ObservableObject
     string methodsWithoutPassword = await _archiveService.DescribeMethodsAsync(picked.Bytes, password: null);
     if (!PasswordMayHelp(methodsWithoutPassword))
     {
+      // UI3: шифрования не видно — пароль не поможет. Если доступен диалог явного подъёма предела,
+      // спрашиваем согласие и при согласии повторяем открытие с поднятым пределом. Подъём — ЯВНЫЙ
+      // выбор пользователя (решение владельца В2); молчаливый подъём не допускается.
+      bool limitRaiseDeclined = false;
+      if (_limitPrompt is not null)
+      {
+        // Максимум задаваемого буферного предела: guard представимости int в ядре всё равно не
+        // пропустит больше. Для предела распакованного объёма это тоже конечное значение (2 ГиБ−1),
+        // а не long.MaxValue, который фактически отключил бы суммарную защиту.
+        const long proposed = int.MaxValue;
+        long? agreed = await _limitPrompt.RequestAsync(picked.Name, proposed);
+        if (agreed is { } raised)
+        {
+          (result, entries) = await _archiveService.OpenAsync(picked.Bytes, password: null, raised, raised);
+          if (result == SevenZipArchiveDecodeResult.Ok)
+          {
+            ApplyResult(picked.Name, result, entries);
+            StoreOpenedArchive(picked.Bytes, password: null);
+            return;
+          }
+          // Предел поднят, но отказ остался — причина не только в пределе; сообщение ниже честно
+          // называет обе возможности, а не обещает успех.
+        }
+        else
+        {
+          limitRaiseDeclined = true;
+        }
+      }
+
       ApplyResult(picked.Name, result, entries);
       StatusMessage = "Архив не открыт: превышен предел памяти in-memory открытия (заявленный объём "
           + "folder'а или размер словаря кодека) либо используется неподдерживаемая возможность формата. "
-          + "Настройки для подъёма предела в приложении пока нет; такой архив можно открыть в 7-Zip.";
+          + "Такой архив можно открыть в 7-Zip."
+          + (limitRaiseDeclined ? " Подъём предела отменён." : string.Empty);
       await AppendDiagnosticsAsync(picked.Bytes, password: null);
       return;
     }

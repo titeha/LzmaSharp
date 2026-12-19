@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="460" d:DesignHeight="240"
+        x:Class="Lzma.Ui.LimitWindow"
+        Title="Предел памяти"
+        Width="460" SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+
+    <StackPanel Margin="16" Spacing="10">
+        <TextBlock x:Name="PromptText" TextWrapping="Wrap" />
+
+        <TextBlock x:Name="LimitsText" TextWrapping="Wrap" FontWeight="SemiBold" />
+
+        <TextBlock x:Name="WarningText" TextWrapping="Wrap" Foreground="IndianRed"
+                   Text="Подъём предела — явный выбор: он снимает защиту от неограниченной аллокации памяти по недоверенным данным архива для этого значения. Открывайте так только архивы, которым доверяете." />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="Поднять" IsDefault="True" Click="OnRaise" MinWidth="90" />
+            <Button Content="Отмена" IsCancel="True" Click="OnCancel" MinWidth="80" />
+        </StackPanel>
+    </StackPanel>
+</Window>
