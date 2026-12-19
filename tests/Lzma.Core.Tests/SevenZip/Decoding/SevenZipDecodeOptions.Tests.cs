@@ -248,4 +248,66 @@ public sealed class SevenZipDecodeOptionsTests
         $"Тип {type} не поддержан helper'ом: расширьте SampleValue, иначе новое свойство options " +
         "может потеряться при комбинировании.");
   }
+
+  // C14a: the operation ceiling is opt-in. null means "no ceiling" (current behaviour: each folder
+  // is bounded by its own policy, the operation total is not). Default must stay null.
+  [Fact]
+  public void MaxOperationUnpackBytes_DefaultIsNull()
+  {
+    Assert.Null(SevenZipDecodeOptions.Default.MaxOperationUnpackBytes);
+    Assert.Null(new SevenZipDecodeOptions().MaxOperationUnpackBytes);
+  }
+
+  // Unlike the codec-buffer knobs there is NO int.MaxValue upper bound: the value is compared
+  // against a long sum of declared sizes and does not size a single array.
+  [Theory]
+  [InlineData(1L)]
+  [InlineData(1L << 20)]
+  [InlineData((long)int.MaxValue + 1)]
+  [InlineData(long.MaxValue)]
+  public void MaxOperationUnpackBytes_PositiveValues_ArePreserved(long value)
+  {
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = value };
+
+    Assert.Equal(value, options.MaxOperationUnpackBytes);
+  }
+
+  [Theory]
+  [InlineData(0L)]
+  [InlineData(-1L)]
+  [InlineData(long.MinValue)]
+  public void MaxOperationUnpackBytes_NonPositive_Throws(long value)
+  {
+    Assert.Throws<ArgumentOutOfRangeException>(() =>
+        new SevenZipDecodeOptions { MaxOperationUnpackBytes = value });
+  }
+
+  [Fact]
+  public void MaxOperationUnpackBytes_Null_IsAccepted()
+  {
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = null };
+
+    Assert.Null(options.MaxOperationUnpackBytes);
+  }
+
+  // The combining helper must carry the new property too. The sample differs from the other two
+  // limits so a cross-assignment cannot pass (the reflection guard covers the general case).
+  [Fact]
+  public void WithPasswordOverOptions_CopiesMaxOperationUnpackBytes()
+  {
+    var source = new SevenZipDecodeOptions
+    {
+      MaxCodecBufferBytes = 1L << 30,
+      MaxInMemoryFolderUnpackBytes = (1L << 30) + 1,
+      MaxOperationUnpackBytes = (1L << 30) + 2,
+    };
+
+    using SevenZipPassword password = SevenZipPassword.FromString("c14a");
+    SevenZipDecodeOptions merged = SevenZipDecodeOptions.WithPassword(source, password);
+
+    Assert.Equal(source.MaxOperationUnpackBytes, merged.MaxOperationUnpackBytes);
+    Assert.Equal(source.MaxCodecBufferBytes, merged.MaxCodecBufferBytes);
+    Assert.Equal(source.MaxInMemoryFolderUnpackBytes, merged.MaxInMemoryFolderUnpackBytes);
+    Assert.Same(password, merged.Password);
+  }
 }

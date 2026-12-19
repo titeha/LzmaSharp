@@ -72,6 +72,7 @@ public sealed class SevenZipDecodeOptions
       Password = password,
       MaxCodecBufferBytes = source.MaxCodecBufferBytes,
       MaxInMemoryFolderUnpackBytes = source.MaxInMemoryFolderUnpackBytes,
+      MaxOperationUnpackBytes = source.MaxOperationUnpackBytes,
     };
   }
 
@@ -133,6 +134,44 @@ public sealed class SevenZipDecodeOptions
           "Предел распакованного объёма folder'а должен быть больше нуля.");
 
       _maxInMemoryFolderUnpackBytes = value;
+    }
+  }
+
+  private readonly long? _maxOperationUnpackBytes;
+
+  /// <summary>
+  /// Предел суммарного ЗАЯВЛЕННОГО распакованного объёма всей ОПЕРАЦИИ, байт — для in-memory
+  /// чтения/декодирования 7z и для извлечения 7z на диск. <see langword="null"/> — потолок операции
+  /// не задан (действующее поведение: каждый folder ограничен своей политикой, а суммарный объём
+  /// операции не ограничен).
+  /// </summary>
+  /// <remarks>
+  /// Если легитимный большой архив возвращает <c>NotSupported</c>, поднимите этот предел явным числом.
+  /// Значение должно быть больше нуля. В отличие от буферных пределов, верхней границы
+  /// <see cref="int.MaxValue"/> здесь НЕТ: предел сравнивается с суммой заявленных объёмов как
+  /// <c>long</c> и не задаёт размер одного массива. Значение <c>long.MaxValue</c> фактически
+  /// отключает потолок операции — это явный выбор вызывающего, а не отдельный сентинел «без предела».
+  /// Предел ДОПОЛНИТЕЛЕН к <see cref="MaxInMemoryFolderUnpackBytes"/> (объём одного folder'а) и к
+  /// <see cref="MaxCodecBufferBytes"/> (буфер кодека): он не заменяет их и не снимает их проверок.
+  /// Проверка выполняется по заявленным размерам ДО аллокации и до первой мутации файловой системы;
+  /// отказ — <c>NotSupported</c>. Подъём предела — явный выбор вызывающего и снимает соответствующую
+  /// защиту от неограниченного накопления по недоверенным данным для этого значения.
+  /// Границы честности: предел ограничивает заявленный объём операции, а не пик памяти (транзиентный
+  /// рост буфера декодера и словарь кодека ограничиваются отдельно); по умолчанию потолок не задан,
+  /// поэтому против огромного заявленного объёма остаётся best-effort проверка свободного места.
+  /// Не применяется к листингу/инспекции/чтению заголовка (данные не распаковываются) и к ZIP
+  /// (у ZIP in-memory уже есть своё число на операцию — <c>ZipReadOptions.MaxUnpackBytes</c>).
+  /// </remarks>
+  public long? MaxOperationUnpackBytes
+  {
+    get => _maxOperationUnpackBytes;
+    init
+    {
+      if (value is <= 0)
+        throw new ArgumentOutOfRangeException(nameof(value), value,
+          "Предел распакованного объёма операции должен быть больше нуля.");
+
+      _maxOperationUnpackBytes = value;
     }
   }
 }
