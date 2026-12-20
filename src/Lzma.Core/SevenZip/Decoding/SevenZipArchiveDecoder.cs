@@ -822,7 +822,7 @@ public static partial class SevenZipArchiveDecoder
     SevenZipStreamsInfo? streamsInfo = header.StreamsInfo;
     ReadOnlyMemory<byte> packed = reader.PackedStreams; // Memory, а не Span — захватываемо в замыкание.
 
-    return ExtractHeaderToDirectory(header, destinationDirectory, overwrite,
+    return ExtractHeaderToDirectory(header, options, destinationDirectory, overwrite,
         (folder, routing, folderProgress, tok) =>
         {
           SevenZipFolderDecodeResult r = SevenZipFolderDecoder.DecodeFolderToStream(
@@ -846,6 +846,7 @@ public static partial class SevenZipArchiveDecoder
   // Едино для span- и stream-путей; различаются только чтение header и реализация decodeFolder.
   private static SevenZipArchiveDecodeResult ExtractHeaderToDirectory(
       SevenZipHeader header,
+      SevenZipDecodeOptions options,
       string destinationDirectory,
       bool overwrite,
       DecodeFolderToRouting decodeFolder,
@@ -882,6 +883,27 @@ public static partial class SevenZipArchiveDecoder
       selected[pi] = !filterActive || shouldExtract!(entries[pi].Name);
       if (selected[pi] && plan[pi].Kind == ExtractEntryKind.DataFile)
         folderHasSelected[plan[pi].FolderIndex] = true;
+    }
+
+    // C14c: потолок ОПЕРАЦИИ при извлечении — сумма заявленных объёмов ДЕКОДИРУЕМЫХ folder'ов
+    // проверяется ДО первой мутации файловой системы (создание root, staged-файлы). null — потолок
+    // не задан (no-op). Учитываются только folder'ы, которые будут декодированы: при частичном
+    // извлечении folder без выбранных не декодируется, а невыбранные подпотоки выбранного folder'а
+    // учитываются (folder декодируется целиком). Тот же источник и то же правило отбора, что у
+    // знаменателя прогресса ниже. ExtractionBudget.TryWrite — «всё или ничего», переполнение long
+    // исключено; учитывается ЗАЯВЛЕННЫЙ объём до декодирования, не фактическая запись.
+    if (options.MaxOperationUnpackBytes is { } operationLimit)
+    {
+      var operationBudget = new ExtractionBudget(operationLimit, long.MaxValue);
+      for (int i = 0; i < plan.Length; i++)
+      {
+        if (filterActive && plan[i].Kind == ExtractEntryKind.DataFile
+            && !folderHasSelected[plan[i].FolderIndex])
+          continue;
+
+        if (!operationBudget.TryWrite(plan[i].Size))
+          return SevenZipArchiveDecodeResult.NotSupported;
+      }
     }
 
     int fileCount = entries.Length;
@@ -1531,7 +1553,7 @@ public static partial class SevenZipArchiveDecoder
 
     SevenZipStreamsInfo? streamsInfo = header.StreamsInfo;
 
-    return ExtractHeaderToDirectory(header, destinationDirectory, overwrite,
+    return ExtractHeaderToDirectory(header, options, destinationDirectory, overwrite,
         (folder, routing, folderProgress, tok) =>
         {
           SevenZipFolderDecodeResult r = SevenZipFolderDecoder.DecodeFolderStreamToStream(

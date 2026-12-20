@@ -102,6 +102,91 @@ public sealed class SevenZipArchiveDecoderMultiFolderTests
         SevenZipArchiveDecoder.DecodeToArray(archive, options, out _, out _));
   }
 
+  // C14c: extraction to disk refuses on the operation ceiling BEFORE the first file-system mutation.
+  // Both the span and the stream route share ExtractHeaderToDirectory, so both must refuse.
+  [Fact]
+  public void ExtractToDirectory_OperationCeiling_RefusesBeforeAnyFilesystemMutation()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = 1 << 20 };
+    string dest = NewTempDir();
+
+    try
+    {
+      var result = SevenZipArchiveDecoder.ExtractToDirectory(archive, options, dest, overwrite: false);
+
+      Assert.Equal(SevenZipArchiveDecodeResult.NotSupported, result);
+      Assert.False(Directory.Exists(dest), "destination must not be created when the ceiling refuses");
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  [Fact]
+  public void ExtractToDirectoryFromStream_OperationCeiling_RefusesBeforeAnyFilesystemMutation()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = 1 << 20 };
+    string dest = NewTempDir();
+
+    try
+    {
+      using var ms = new MemoryStream(archive, writable: false);
+      var result = SevenZipArchiveDecoder.ExtractToDirectoryFromStream(ms, options, dest, overwrite: false);
+
+      Assert.Equal(SevenZipArchiveDecodeResult.NotSupported, result);
+      Assert.False(Directory.Exists(dest), "destination must not be created when the ceiling refuses");
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  [Fact]
+  public void ExtractToDirectory_OperationCeilingNull_ExtractsAll()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    string dest = NewTempDir();
+
+    try
+    {
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, SevenZipArchiveDecoder.ExtractToDirectory(
+          archive, SevenZipDecodeOptions.Default, dest, overwrite: false));
+      Assert.Equal(4, Directory.GetFiles(dest).Length);
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  // Partial extraction: folders without a selected file are not decoded, so their declared volume
+  // must NOT count against the operation ceiling. Selecting one 512 KiB file with a 1 MiB ceiling
+  // passes even though the whole archive declares 2 MiB.
+  [Fact]
+  public void ExtractToDirectory_OperationCeiling_PartialCountsOnlyDecodedFolders()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = 1 << 20 };
+    string dest = NewTempDir();
+
+    try
+    {
+      var result = SevenZipArchiveDecoder.ExtractToDirectory(
+          archive, options, dest, overwrite: false, out _, null, default, null, name => name == "f0.bin");
+
+      Assert.Equal(SevenZipArchiveDecodeResult.Ok, result);
+      Assert.True(File.Exists(Path.Combine(dest, "f0.bin")));
+      Assert.Equal(512 * 1024, new FileInfo(Path.Combine(dest, "f0.bin")).Length);
+      Assert.False(File.Exists(Path.Combine(dest, "f1.bin")));
+    }
+    finally { TryDeleteTree(dest); }
+  }
+
+  private static string NewTempDir()
+      => Path.Combine(Path.GetTempPath(), "lzs-c14c-" + Guid.NewGuid().ToString("N"));
+
+  private static void TryDeleteTree(string path)
+  {
+    try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+    catch (IOException) { }
+    catch (UnauthorizedAccessException) { }
+  }
+
   private static byte[] BuildFourFolderArchive()
   {
     var files = new (string Name, byte[] Bytes)[4];
