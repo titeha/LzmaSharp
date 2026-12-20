@@ -440,6 +440,31 @@ public static partial class SevenZipArchiveDecoder
       }
     }
 
+    // C14b: потолок ОПЕРАЦИИ — сумма заявленных распакованных размеров всех folder'ов проверяется
+    // ДО аллокации списка результатов и до декодирования. null — потолок не задан (действующее
+    // поведение: каждый folder ограничен своей политикой, суммарный объём операции не ограничен).
+    // Учёт здесь ЗАЯВЛЕННОГО объёма до декодирования (на успешном декодировании фактический равен
+    // заявленному — инвариант IsComplete/SizeOverflow), не путать с фактическим учётом C7.
+    // ExtractionBudget.TryWrite — «всё или ничего»: переполнение long исключено, частичного
+    // списания нет. Размер больше long.MaxValue отказывает сразу (представимость).
+    if (options.MaxOperationUnpackBytes is { } operationLimit)
+    {
+      var operationBudget = new ExtractionBudget(operationLimit, long.MaxValue);
+      for (int f = 0; f < folderCount; f++)
+      {
+        ulong[]? folderSizes = unpackSizesPerFolder[f];
+        if (folderSizes is null)
+          continue;
+
+        for (int s = 0; s < folderSizes.Length; s++)
+        {
+          ulong sizeU64 = folderSizes[s];
+          if (sizeU64 > (ulong)long.MaxValue || !operationBudget.TryWrite((long)sizeU64))
+            return SevenZipArchiveDecodeResult.NotSupported;
+        }
+      }
+    }
+
     List<SevenZipDecodedFile> decoded = new(fileCount);
 
     int fileIndex = 0;

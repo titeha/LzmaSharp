@@ -37,6 +37,79 @@ public sealed class SevenZipArchiveDecoderMultiFolderTests
     Assert.Equal(file2Bytes, files[1].Bytes);
   }
 
+  // C14b: the operation ceiling refuses on the sum of DECLARED unpack sizes BEFORE any folder is
+  // decoded and before the result list is allocated. Scale comes from the folder count and a small
+  // explicit limit, not from gigabytes: 4 folders x 512 KiB = 2 MiB total, limit 1 MiB.
+  [Fact]
+  public void DecodeToArray_OperationCeiling_RefusesBeforeAllocation()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    var options = new SevenZipDecodeOptions { MaxOperationUnpackBytes = 1 << 20 };
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    var result = SevenZipArchiveDecoder.DecodeToArray(archive, options, out _, out _);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+    Assert.Equal(SevenZipArchiveDecodeResult.NotSupported, result);
+    // Measured: GREEN 2 100 240 bytes (header parse + the reader's packed-region copy, which happens
+    // before any folder decoding); RED with the check removed 14 505 992 bytes (four 512 KiB folders
+    // decoded plus copies). 4 MiB separates them with margin on both sides.
+    Assert.True(allocated < 4 * 1024 * 1024, $"allocated {allocated} bytes — refusal came after folder decoding");
+  }
+
+  // Default (null) must not change behaviour: every folder is below the per-folder floor, so the
+  // same archive decodes Ok even though its total exceeds 1 MiB.
+  [Fact]
+  public void DecodeToArray_OperationCeilingNull_DecodesOk()
+  {
+    byte[] archive = BuildFourFolderArchive();
+
+    Assert.Null(SevenZipDecodeOptions.Default.MaxOperationUnpackBytes);
+    var result = SevenZipArchiveDecoder.DecodeToArray(archive, SevenZipDecodeOptions.Default, out SevenZipDecodedFile[] files, out _);
+
+    Assert.Equal(SevenZipArchiveDecodeResult.Ok, result);
+    Assert.Equal(4, files.Length);
+  }
+
+  // The comparison is strict (>): a ceiling exactly equal to the declared total passes.
+  [Fact]
+  public void DecodeToArray_OperationCeiling_ExactTotalPasses_OneLessRefuses()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    const long total = 4L * 512 * 1024;
+
+    var exact = new SevenZipDecodeOptions { MaxOperationUnpackBytes = total };
+    Assert.Equal(SevenZipArchiveDecodeResult.Ok,
+        SevenZipArchiveDecoder.DecodeToArray(archive, exact, out _, out _));
+
+    var below = new SevenZipDecodeOptions { MaxOperationUnpackBytes = total - 1 };
+    Assert.Equal(SevenZipArchiveDecodeResult.NotSupported,
+        SevenZipArchiveDecoder.DecodeToArray(archive, below, out _, out _));
+  }
+
+  // The operation ceiling is ADDITIONAL: it must not replace or relax the per-folder limit.
+  [Fact]
+  public void DecodeToArray_OperationCeiling_DoesNotRelaxPerFolderLimit()
+  {
+    byte[] archive = BuildFourFolderArchive();
+    var options = new SevenZipDecodeOptions
+    {
+      MaxOperationUnpackBytes = long.MaxValue,
+      MaxInMemoryFolderUnpackBytes = 1024, // each folder declares 512 KiB > 1 KiB
+    };
+
+    Assert.Equal(SevenZipArchiveDecodeResult.NotSupported,
+        SevenZipArchiveDecoder.DecodeToArray(archive, options, out _, out _));
+  }
+
+  private static byte[] BuildFourFolderArchive()
+  {
+    var files = new (string Name, byte[] Bytes)[4];
+    for (int i = 0; i < 4; i++)
+      files[i] = ($"f{i}.bin", new byte[512 * 1024]);
+    return Build7zArchive_MultiFolder_Lzma2Copy(files);
+  }
+
   private static byte[] Build7zArchive_MultiFolder_Lzma2Copy(params (string Name, byte[] Bytes)[] files)
   {
     if (files is null || files.Length == 0)
