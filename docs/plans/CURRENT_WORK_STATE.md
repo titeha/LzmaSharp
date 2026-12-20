@@ -4,10 +4,10 @@ status: active
 project: LzmaSharp
 last_verified_date: 2026-12-11
 main_branch: main
-main_commit: 6267692658f176f1a472876e16f4c8b924c86e16
-active_work_branch: fix/sec004-codec-limits
-active_work_commit: 6267692 (merge в main; ветка fix/sec004-codec-limits влита)
-next_task: "Релиз 1.4.0 ОПУБЛИКОВАН (тег core/1.4.0 на merge 6267692, publish-run 48724515299 success, nuget.org flat-container содержит 1.4.0, страница HTTP 200, GitHub Release с bom.json/nupkg/snupkg). Осталось: C14 (единый бюджет операции + абсолютный потолок), C13 (UI: M8/MAJOR-6, m1, m7, SEC-015), m6 ревью C10 (аддитивная перегрузка TryDescribeMethods для SevenZipArchiveInspector), O(N²) RemoveUnpublishedStaged. Закрыто и влито в ветку: RES-001/RES-002/M9 (опубликованы в 1.3.0), RES-003, SEC-010 (C2/C2b), SEC-013, SEC-014/014b, SEC-016, SEC-017, SEC-012 (MAJOR-1 целиком), C6 (модель бюджета, internal, к production не подключён), C7 и C8 (останов вывода, оба с кросс-семейным ревью), C12 (дешёвые MINOR), doc-tail D1/D2, C9 (C9a fe034ad + C9b 63d06a5 + находки ревью a7c1801; пик открытых выходных файлов ограничен константой на folder, измерено), C10 (публичные opt-in пределы: C10a1 eaeb706 + C10a2 f5a0cbe + C10a3 3c82691 + C10b bd9123b + C10c 35ca730; все три сломанных случая получили поддерживаемый путь с оговоркой (1 ГиБ, 2 ГиБ)). Ревью ветки и ревью SEC-012/C7/C8/C9 разобраны; незакрытое из них — только формулировки, внесённые в SDL/README/Description. HeavyAlloc исключён из CI по решению владельца. Ручные работы владельца — в .agent/MANUAL_TASKS.md"
+main_commit: 7f644d795c11e2457a2cf46ffc1c3b4824eae634
+active_work_branch: main
+active_work_commit: 7f644d7 (пост-релизные шаги в main)
+next_task: "C14 ЗАВЕРШЁН (C14a eee40b3 поверхность опции, C14b 9011520 pre-pass in-memory, C14c 7f644d7 извлечение на диск, C14d доки). UI opt-in ЗАВЕРШЁН (UI1 644e039, UI2+UI3 6fbddf3). C13 ЗАВЕРШЁН (m1 4ea9a64, m7 254fce3, M8 1019360, SEC-015 9b2835e). ReadHeader ЗАВЕРШЁН (RH1 7b553ee, RH2 1bae67f, RH3 5c0f661, RH4 3ec97c5, RH4b 00d7b5f, RH5 3d0ac54). Пост-релизные: SEC-017b 1d7953d, SEC-013b 56e3a51, m6 4111ecb + follow-up 42eef6d/7d36f62/1b66d0d, вакуумность reflection-guard 76b5d1f, метрика C9 e93c167, пик памяти в пакетном README 6415b92. Релиз 1.4.0 ОПУБЛИКОВАН (тег core/1.4.0 на merge 6267692). ОСТАЛОСЬ: финальный ПОЛНЫЙ аудит у внешнего партнёра (аудитор ChatGPT, поручение владельца; диапазон cbdd4f3..HEAD; урок таймаута Opus 5.5 — разбить на части и потребовать запись отчёта), затем решение о следующем релизе. Неопубликованное в main отделено от опубликованного 1.4.0 в README. O(N²) RemoveUnpublishedStaged и O(N) метаданных не закрыты (известные границы). Ручные работы владельца — в .agent/MANUAL_TASKS.md"
 ---
 
 # LzmaSharp: текущее состояние работ и ближайший план
