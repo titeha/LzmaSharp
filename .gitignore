@@ -19,6 +19,7 @@
 [Oo]bj/
 artifacts/
 BenchmarkDotNet.Artifacts/
+bench/results/
 *.binlog
 project.lock.json
 project.fragment.lock.json
