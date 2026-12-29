@@ -34,7 +34,13 @@ internal static class ExtractE2EReport
 
   private sealed record ManifestEntry(string Name, long Length, string Sha256);
 
-  private sealed record Sample(double Ms, double PeakWorkingSetMiB, double AllocatedMiB, string Result, int BadFiles);
+  // GcPauseMs — дельта пауз GC за повтор (GetTotalPauseDuration, мс); Gen0/1/2 — дельта сборок
+  // за повтор (CollectionCount). Словари 4 МиБ падают в LOH, поэтому Gen2 важен как индикатор
+  // давления. Все три метрики — оценка GC-давления от churn, а не часть wall-clock маршрута.
+  private sealed record Sample(
+      double Ms, double PeakWorkingSetMiB, double AllocatedMiB,
+      double GcPauseMs, int Gen0, int Gen1, int Gen2,
+      string Result, int BadFiles);
 
   public static void Run(string workDir, string variant, int repeats, int sizeMiB, int fileCount)
   {
@@ -60,6 +66,15 @@ internal static class ExtractE2EReport
     long rawTotal = manifest.Sum(e => e.Length);
     Console.WriteLine($"  фикстура:    {manifest.Count} файлов, {rawTotal:N0} байт сырья; " +
         $"7z {new FileInfo(sevenZipPath).Length:N0} байт, zip {new FileInfo(zipPath).Length:N0} байт");
+    Console.WriteLine();
+
+    // Оценка стоимости обнуления словарей: один раз на прогон, отдельно от маршрута извлечения.
+    // На каждый folder декодер (LzmaDictionary) обнуляет буфер 4 МиБ через Array.Clear; это нижняя
+    // граница временной составляющей churn, которую перепечатка в отчёте P1 не измеряла.
+    double memsetMs = MeasureMemsetCost(Lzma2DictionarySize, fileCount);
+    Console.WriteLine(
+        $"  memset-оценка: {fileCount} × Array.Clear({Lzma2DictionarySize / 1024} КиБ) = {memsetMs:F2} мс " +
+        "(оценка вклада обнуления словарей, не часть маршрута)");
     Console.WriteLine();
 
     // Прогрев: по одному незаписываемому проходу на маршрут, чтобы JIT и первый touch аллокаций
@@ -123,6 +138,10 @@ internal static class ExtractE2EReport
     GC.Collect();
 
     long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+    double gcPauseBefore = GC.GetTotalPauseDuration().TotalMilliseconds;
+    int gen0Before = GC.CollectionCount(0);
+    int gen1Before = GC.CollectionCount(1);
+    int gen2Before = GC.CollectionCount(2);
     long peak = 0;
 
     using var cancel = new CancellationTokenSource();
@@ -143,6 +162,10 @@ internal static class ExtractE2EReport
     sampler.Join();
 
     long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+    double gcPause = GC.GetTotalPauseDuration().TotalMilliseconds - gcPauseBefore;
+    int gen0 = GC.CollectionCount(0) - gen0Before;
+    int gen1 = GC.CollectionCount(1) - gen1Before;
+    int gen2 = GC.CollectionCount(2) - gen2Before;
     int badFiles = VerifyExtracted(dest, manifest);
 
     try
@@ -158,8 +181,24 @@ internal static class ExtractE2EReport
         stopwatch.Elapsed.TotalMilliseconds,
         Volatile.Read(ref peak) / (1024.0 * 1024.0),
         allocated / (1024.0 * 1024.0),
+        gcPause,
+        gen0,
+        gen1,
+        gen2,
         result,
         badFiles);
+  }
+
+  private static double MeasureMemsetCost(int dictionarySize, int folderCount)
+  {
+    // Оценка стоимости обнуления словарей между folder'ами. Буфер выделяется один раз (не учитывается
+    // в дельте аллокаций повторов) и очищается folderCount раз — по одному Array.Clear на folder.
+    byte[] buffer = new byte[dictionarySize];
+    var stopwatch = Stopwatch.StartNew();
+    for (int i = 0; i < folderCount; i++)
+      Array.Clear(buffer, 0, buffer.Length);
+    stopwatch.Stop();
+    return stopwatch.Elapsed.TotalMilliseconds;
   }
 
   private static void SamplePeakWorkingSet(CancellationToken token, ref long peak)
@@ -341,7 +380,7 @@ internal static class ExtractE2EReport
       Dictionary<string, List<Sample>> samples)
   {
     var builder = new StringBuilder();
-    builder.Append("variant,route,repeat,ms,peak_working_set_mib,total_allocated_mib,result,bad_files\n");
+    builder.Append("variant,route,repeat,ms,peak_working_set_mib,total_allocated_mib,gc_pause_ms,gen0,gen1,gen2,result,bad_files\n");
 
     foreach ((string route, List<Sample> list) in samples)
     {
@@ -354,6 +393,10 @@ internal static class ExtractE2EReport
             .Append(s.Ms.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
             .Append(s.PeakWorkingSetMiB.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
             .Append(s.AllocatedMiB.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+            .Append(s.GcPauseMs.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+            .Append(s.Gen0).Append(',')
+            .Append(s.Gen1).Append(',')
+            .Append(s.Gen2).Append(',')
             .Append(s.Result).Append(',')
             .Append(s.BadFiles).Append('\n');
       }
@@ -369,10 +412,15 @@ internal static class ExtractE2EReport
     double[] ms = [.. list.Select(s => s.Ms).Order()];
     double[] peak = [.. list.Select(s => s.PeakWorkingSetMiB).Order()];
     double[] alloc = [.. list.Select(s => s.AllocatedMiB).Order()];
+    double pauseSum = list.Sum(s => s.GcPauseMs);
+    int gen0Sum = list.Sum(s => s.Gen0);
+    int gen1Sum = list.Sum(s => s.Gen1);
+    int gen2Sum = list.Sum(s => s.Gen2);
 
     Console.WriteLine($"{route}: N={list.Count}  ms min/median/max = {ms[0]:F1} / {Median(ms):F1} / {ms[^1]:F1}  " +
         $"peakWS median {Median(peak):F1} МиБ  alloc median {Median(alloc):F1} МиБ  " +
         $"результаты: {string.Join(",", list.Select(s => s.Result).Distinct())}  " +
+        $"GC пауза сумма {pauseSum:F2} мс, Gen0 {gen0Sum}, Gen1 {gen1Sum}, Gen2 {gen2Sum}  " +
         $"ошибок сверки: {list.Sum(s => s.BadFiles)}");
   }
 
