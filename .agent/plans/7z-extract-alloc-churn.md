@@ -11,11 +11,15 @@ merge только при выполнении критериев P5.
 **Текущий микрошаг:** P1 — `done с замечаниями` 2026-12-29; **P2 — `done` 2026-12-30, вердикт GO**
 (исполнитель Ornith-1.5-35B-A3B; вердикты тимлида — в блоках P1/P2 ниже). H1 подтверждена;
 target для P4: **≤ 20 МиБ** на той же фикстуре (ожидаемо ~9 МиБ, ≥ 25×; жёсткий минимум приёмки ≥ 10×).
-**Следующее действие:** **P3 — правка**, только по отдельному решению владельца: ветка
-`perf/7z-extract-alloc-churn`, ≤2 production-файла + 1 тест, механизм (`Reset` против `ArrayPool`)
-выбирается по фактам P1, обязательное отдельное ревью. Замеры P4 — только на свободной машине
-и back-to-back до/после: абсолютные времена P2 сняты под давлением памяти и не сравнимы с A/B.
-Фикстура лежит в `bench/results/e2e-diag/fixture/` — переиспользовать, не пересоздавать.
+**Следующее действие:** **P3 — пакет выдан** (`.agent/tasks/ALLOC_P3_SPEC_PACK.md`, решение владельца
+2026-12-30 «выдать локальной модели»), ожидает диспетчеризации. Механизм зафиксирован по инвариантам:
+переиспользование `_lzma` через `SetProperties` + `Reset(clearDictionary: true)` в
+`Lzma2IncrementalDecoder.cs:219–222`; **`ArrayPool` исключён**, **`clearDictionary: false` запрещён** в P3.
+Ветка `perf/7z-extract-alloc-churn`, ≤2 production-файла (ожидается 1) + 1 новый тест, обязательное
+отдельное ревью другой моделью/сессией; исполнитель не коммитит и не мержит.
+Замеры P4 — только на свободной машине и back-to-back до/после: абсолютные времена P2 сняты под
+давлением памяти и не сравнимы с A/B. Фикстура лежит в `bench/results/e2e-diag/fixture/` —
+переиспользовать, не пересоздавать.
 
 ---
 
@@ -207,15 +211,28 @@ bench-сценарий метриками GC — это bench-файл, не pro
 > **Итог P2: GO.** Правка P3 начинается только по отдельному решению владельца, в ветке
 > `perf/7z-extract-alloc-churn`, ≤2 production-файла + 1 тест, с обязательным отдельным ревью.
 
-**P3. Минимальная правка в ветке (только при go).**
-Действие: создать `perf/7z-extract-alloc-churn` от `main`; выбрать **один** механизм по фактам P1:
-(a) переиспользование словаря между folder'ами через существующий `Reset` вместо пересоздания, либо
-(b) `ArrayPool<byte>.Shared` для буфера словаря по образцу `Lzma2Decoder.cs`.
-Не более 2 production-файлов. Обязательный новый регресс-тест: отсутствие протечки состояния словаря
-между folder'ами + побайтовая идентичность вывода.
+**P3. Минимальная правка в ветке (только при go). — `пакет выдан, ожидает диспетчеризации` 2026-12-30**
+Действие: создать `perf/7z-extract-alloc-churn` от `main`; механизм **зафиксирован по фактам P1/P2**:
+переиспользование существующего `_lzma` через `SetProperties(props)` + `Reset(clearDictionary: true)`
+в `Lzma2IncrementalDecoder.cs:219–222` вместо безусловного `new LzmaDecoder`.
+Не более 2 production-файлов (ожидается 1). Обязательный новый регресс-тест: отсутствие протечки
+состояния словаря между folder'ами + побайтовая идентичность вывода.
 Проверка: `dotnet build src/Lzma.Core -c Release` → 0 ошибок; `dotnet test` (полный набор) зелёный;
 новый тест падает до правки и проходит после (RED→GREEN), либо явно помечен как characterization.
 Стоп: требуется третий production-файл или изменение публичного API → `BLOCKED`, согласование.
+
+> **Пакет для исполнителя: `.agent/tasks/ALLOC_P3_SPEC_PACK.md`** (решение владельца 2026-12-30 —
+> выдать локальной модели). Отчёт — `.agent/reports/EXTRACT_ALLOC_P3_REPORT.md`.
+> Вариант **(b) `ArrayPool` исключён** по проверенным инвариантам: `LzmaDictionary` использует
+> `_buffer.Length` как размер кольца (12+ мест), поля `_size` нет, класс не `IDisposable` —
+> `Rent` для не-степеней двойки вернёт больший буфер и сломает семантику кольца.
+> **`clearDictionary: true` обязателен** (сохраняет существующее обнуление); переход на `false`
+> ради ~16 мс memset — отдельное решение с ревью, не P3.
+> Инварианты, проверенные тимлидом и вшитые в пакет: `Reset(bool)` полон (включая `_isTerminal`,
+> `_terminalResult`, `_totalInputBytes`, pending-match); `SetProperties` корректно пересоздаёт
+> таблицы при смене `Pb`/`Lc`/`Lp`; `_dictionarySize` постоянен в пределах экземпляра;
+> `LzmaProperties` — `readonly record struct` (value-equality); `BeginNewChunk` идемпотентен
+> и уже сбрасывает словарь без обнуления.
 
 **P4. Повторный замер A/B «до/после» на той же фикстуре.**
 Действие: чередующиеся серии `extract-e2e` (до = `main`, после = ветка), ≥3 серии по 5 повторов,
@@ -252,10 +269,18 @@ bench-сценарий метриками GC — это bench-файл, не pro
   `.agent/tasks/ALLOC_P2_SPEC_PACK.md` (пакет гейта P2) и `.agent/reports/EXTRACT_ALLOC_GATE.md`
   (отчёт исполнителя P2). Имя также с префиксом `ALLOC-` — чтобы не путать с `.agent/tasks/P2_SPEC_PACK.md`
   (Assert.Skip в xUnit v3, другая задача).
-- P3: до 2 production-файлов из {`src/Lzma.Core/Lzma1/LzmaDictionary.cs`,
-  `src/Lzma.Core/Lzma1/Decoder/LzmaDecoder.cs`, `src/Lzma.Core/Lzma2/Decoder/Lzma2IncrementalDecoder.cs`} —
-  конкретная пара выбирается в P1 и фиксируется здесь до начала правки; плюс **один** тестовый файл
-  в `tests/Lzma.Core.Tests/` (новый или существующий по теме).
+- P3: **ожидается 1 production-файл** — `src/Lzma.Core/Lzma2/Decoder/Lzma2IncrementalDecoder.cs`
+  (строки 219–222: вместо `new LzmaDecoder` — переиспользование через `SetProperties` +
+  `Reset(clearDictionary: true)`). Второй файл допустим только при доказанной необходимости из
+  {`Lzma1/Decoder/LzmaDecoder.cs`, `Lzma1/LzmaDictionary.cs`}; третий → `BLOCKED`.
+  Плюс **один новый** тестовый файл `tests/Lzma.Core.Tests/Lzma2/Decoder/Lzma2DictionaryReuseTests.cs`.
+  **`ArrayPool` в P3 исключён** (проверено тимлидом): `LzmaDictionary` использует `_buffer.Length`
+  как размер кольца (12+ мест), поля `_size` нет, класс не `IDisposable` → `Rent` для не-степеней
+  двойки вернёт больший буфер и сломает семантику. **`clearDictionary: false` в P3 запрещён** —
+  это отдельное решение по гигиене памяти для недоверенных данных, с ревью.
+  **Дополнено 2026-12-30 (решение владельца «выдать локальной модели»):**
+  `.agent/tasks/ALLOC_P3_SPEC_PACK.md` (пакет правки) и `.agent/reports/EXTRACT_ALLOC_P3_REPORT.md`
+  (отчёт исполнителя).
 - P4: `bench/results/**` (gitignored), этот план.
 - P5/P6: `.agent/reports/EXTRACT_ALLOC_RESULT.md`, `bench/BASELINE.md` (только при успехе), этот план.
 - Всё прочее — `BLOCKED`.
