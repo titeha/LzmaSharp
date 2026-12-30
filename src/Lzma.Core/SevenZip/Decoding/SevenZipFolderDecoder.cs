@@ -178,6 +178,10 @@ public static class SevenZipFolderDecoder
   /// packed этого folder-а читается в память (folder = один файл, размер ограничен) и обрабатывается
   /// полноценным ин-мемори декодером.
   /// </summary>
+  // Публичная сигнатура НЕ меняется: вызовы с 9 аргументами (архивный потоковый маршрут + тесты)
+  // однозначно совпадают с этой перегрузкой. Делегирует с null-держателем, поэтому поведение
+  // идентично прежнему коду — держатель передаёт только потоковый архивный маршрут для
+  // переиспользования словаря LZMA2 между folder'ами (задача ALLOC-P3B).
   public static SevenZipFolderDecodeResult DecodeFolderStreamToStream(
       SevenZipStreamsInfo streamsInfo,
       System.IO.Stream archive,
@@ -186,6 +190,32 @@ public static class SevenZipFolderDecoder
       SevenZipDecodeOptions options,
       System.IO.Stream output,
       out long bytesWritten,
+      IProgress<LzmaProgress>? progress = null,
+      System.Threading.CancellationToken token = default)
+  {
+    return DecodeFolderStreamToStream(streamsInfo, archive, packedBaseOffset, folderIndex, options,
+        output, out bytesWritten, (Lzma2DecoderHolder)null, progress, token);
+  }
+
+  // Внутренняя перегрузка с держателем декодера. Holder — обязательный параметр, стоит на месте
+  // перед progress/token: его тип отличается от IProgress, поэтому вызовы с 9 аргументами (архивный
+  // потоковый маршрут + тесты) всё равно однозначно совпадают с ПУБЛИЧНОЙ перегрузкой (там holder
+  // отсутствует), а вызов с держателем — с этой. Когда держатель передан, словарь LZMA2 folder'ов
+  // одного архива переиспользуется между folder'ами, когда нет — выделяется свежий декодер (как
+  // раньше). Логика пути НЕ меняется.
+  // ЛОВУШКА (m4/m-c ревью ALLOC-P3B): позиционный литерал `null` на 8-й позиции НЕ скомпилируется —
+  // он подходит и к IProgress<LzmaProgress>? (публичная перегрузка), и к Lzma2DecoderHolder? (эта).
+  // Передавайте держатель типизированной переменной или именованным аргументом `holder:`,
+  // а для публичного пути — `(Lzma2DecoderHolder)null` или именованный `progress:`.
+  internal static SevenZipFolderDecodeResult DecodeFolderStreamToStream(
+      SevenZipStreamsInfo streamsInfo,
+      System.IO.Stream archive,
+      long packedBaseOffset,
+      int folderIndex,
+      SevenZipDecodeOptions options,
+      System.IO.Stream output,
+      out long bytesWritten,
+      Lzma2DecoderHolder? holder,
       IProgress<LzmaProgress>? progress = null,
       System.Threading.CancellationToken token = default)
   {
@@ -211,14 +241,17 @@ public static class SevenZipFolderDecoder
         return SevenZipFolderDecodeResult.InvalidData;
 
       // RES-003: тот же предел для потокового маршрута из архива-Stream. DictionarySize уже
-      // разобрана из байта свойств, поэтому повторно декодировать её не нужно.
+      // разобрана из байта свойств, поэтому повторно декодировать её не нужно. Проверка остаётся
+      // до переиспользования — словарь folder'а по-прежнему ограничен политикой.
       if (properties.DictionarySize > SevenZipMemoryPolicy.ResolveMaxCodecBufferBytes(options))
         return SevenZipFolderDecodeResult.NotSupported;
 
       archive.Position = fileOffset;
 
+      // Передаём держатель: если его словарь того же размера — декодер переиспользуется, иначе
+      // выделяется новый (и держатель запоминает его для следующих folder'ов с тем же размером).
       Lzma2DecodeResult r = Lzma2Decoder.DecodeStreamToStream(
-          archive, (long)packSize, properties, output, out bytesWritten, progress, token);
+          archive, (long)packSize, properties, output, out bytesWritten, holder, progress, token);
 
       return r switch
       {
