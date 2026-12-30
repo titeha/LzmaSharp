@@ -269,6 +269,10 @@ public static class Lzma2Decoder
   /// размером тоже переиспользовались. Публичная сигнатура не меняется — вызовы без
   /// держателя эквивалентны публичной перегрузке.
   /// </summary>
+  // ЛОВУШКА (m4/m-c ревью ALLOC-P3B): позиционный литерал `null` на 6-й позиции (после
+  // out bytesWritten) НЕ скомпилируется — он подходит и к Lzma2DecoderHolder? (эта перегрузка),
+  // и к IProgress<LzmaProgress>? (публичная). Передавайте держатель типизированной переменной
+  // или именованным аргументом `holder:`.
   internal static Lzma2DecodeResult DecodeStreamToStream(
       Stream packedInput,
       long packLength,

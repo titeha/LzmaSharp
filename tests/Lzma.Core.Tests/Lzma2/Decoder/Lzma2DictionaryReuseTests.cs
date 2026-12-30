@@ -594,11 +594,27 @@ public sealed class Lzma2DecoderHolderReuseTests
     // Паритет с маршрутом без holder и никакого Finished с байтами folder 1.
     Assert.Equal(baseline2.Result, withHolder2.Result);
     Assert.Equal(baseline2.Output, withHolder2.Output);
-    Assert.NotEqual(Lzma2DecodeResult.Finished, withHolder2.Result);
+    // Явное ожидание (m-b повторного ревью): словарь логически пуст, матч distance=1 при
+    // TotalWritten=0 обязан быть отклонён. Без этого паритет прошёл бы и при одинаковой
+    // деградации обеих веток (например, если обе начнут принимать поток).
+    Assert.Equal(Lzma2DecodeResult.InvalidData, baseline2.Result);
+    Assert.Equal(Lzma2DecodeResult.InvalidData, withHolder2.Result);
+    Assert.Empty(withHolder2.Output);
   }
 
+  /// <summary>
+  /// Smoke/parity-тест пути «copy-чанк 0x02 без сброса словаря — первый чанк folder'а»:
+  /// holder-маршрут обязан совпадать с маршрутом без holder.
+  /// ВАЖНО (m-a повторного ревью): это НЕ регресс на протечку. При distance=1 матч читает
+  /// последний записанный байт ('B' из copy-чанка этого же folder'а), поэтому тест прошёл бы
+  /// и на коде до исправления BLOCKING-1. Чтобы ловить протечку на этом пути, нужен матч с
+  /// distance больше длины copy-префикса (например, copy 3 байта + distance ≥ 4): тогда эталон
+  /// (TotalWritten=3) дал бы InvalidDistance, а протечный декодер прочитал бы 'A' из folder 1.
+  /// Хелпер LzmaTestSimpleMatchEncoder поддерживает только distance=1, поэтому регресс на
+  /// протечку обеспечен тестом Holder_SecondFolderFirstChunkNoDictReset_DoesNotLeakPreviousFolder.
+  /// </summary>
   [Fact]
-  public void Holder_SecondFolderFirstChunkCopyNoDictReset_DoesNotLeakPreviousFolder()
+  public void Holder_SecondFolderFirstChunkCopyNoDictReset_ParityWithFreshDecoder()
   {
     const int dict = 1 << 20;
     byte[] folder1 = Folder1FillsDictionary();

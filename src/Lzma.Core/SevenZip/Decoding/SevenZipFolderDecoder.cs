@@ -203,6 +203,10 @@ public static class SevenZipFolderDecoder
   // отсутствует), а вызов с держателем — с этой. Когда держатель передан, словарь LZMA2 folder'ов
   // одного архива переиспользуется между folder'ами, когда нет — выделяется свежий декодер (как
   // раньше). Логика пути НЕ меняется.
+  // ЛОВУШКА (m4/m-c ревью ALLOC-P3B): позиционный литерал `null` на 8-й позиции НЕ скомпилируется —
+  // он подходит и к IProgress<LzmaProgress>? (публичная перегрузка), и к Lzma2DecoderHolder? (эта).
+  // Передавайте держатель типизированной переменной или именованным аргументом `holder:`,
+  // а для публичного пути — `(Lzma2DecoderHolder)null` или именованный `progress:`.
   internal static SevenZipFolderDecodeResult DecodeFolderStreamToStream(
       SevenZipStreamsInfo streamsInfo,
       System.IO.Stream archive,
