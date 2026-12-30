@@ -194,7 +194,7 @@ public static class SevenZipFolderDecoder
       System.Threading.CancellationToken token = default)
   {
     return DecodeFolderStreamToStream(streamsInfo, archive, packedBaseOffset, folderIndex, options,
-        output, out bytesWritten, (Lzma2DecoderHolder)null, progress, token);
+        output, out bytesWritten, (Lzma2DecoderHolder?)null, progress, token);
   }
 
   // Внутренняя перегрузка с держателем декодера. Holder — обязательный параметр, стоит на месте
@@ -206,7 +206,7 @@ public static class SevenZipFolderDecoder
   // ЛОВУШКА (m4/m-c ревью ALLOC-P3B): позиционный литерал `null` на 8-й позиции НЕ скомпилируется —
   // он подходит и к IProgress<LzmaProgress>? (публичная перегрузка), и к Lzma2DecoderHolder? (эта).
   // Передавайте держатель типизированной переменной или именованным аргументом `holder:`,
-  // а для публичного пути — `(Lzma2DecoderHolder)null` или именованный `progress:`.
+  // а для публичного пути — `(Lzma2DecoderHolder?)null` или именованный `progress:`.
   internal static SevenZipFolderDecodeResult DecodeFolderStreamToStream(
       SevenZipStreamsInfo streamsInfo,
       System.IO.Stream archive,
