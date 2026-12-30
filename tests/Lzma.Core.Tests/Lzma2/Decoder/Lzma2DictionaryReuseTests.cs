@@ -466,11 +466,14 @@ public sealed class Lzma2DecoderHolderReuseTests
     using var outA = new MemoryStream();
     Assert.Equal(Lzma2DecodeResult.Finished, Lzma2Decoder.DecodeStreamToStream(
         new MemoryStream(packedA), packedA.Length, Props(dict), outA, out _, holder, recA));
+    int countAAfterFolderA = recA.Items.Count;
 
     using var outB = new MemoryStream();
     Assert.Equal(Lzma2DecodeResult.Finished, Lzma2Decoder.DecodeStreamToStream(
         new MemoryStream(packedB), packedB.Length, Props(dict), outB, out _, holder, recB));
 
+    // Первый рекордер не получил НИ ОДНОГО нового отчёта во время второго folder'а.
+    Assert.Equal(countAAfterFolderA, recA.Items.Count);
     Assert.NotEmpty(recA.Items);
     Assert.NotEmpty(recB.Items);
     Assert.Equal(a.Length, recA.Items[^1].BytesWritten);
@@ -488,10 +491,136 @@ public sealed class Lzma2DecoderHolderReuseTests
     return arr;
   }
 
+  private static byte[] Concat(params byte[][] arrays)
+  {
+    int total = 0;
+    foreach (var a in arrays)
+      total += a.Length;
+
+    var result = new byte[total];
+    int pos = 0;
+    foreach (var a in arrays)
+    {
+      a.CopyTo(result, pos);
+      pos += a.Length;
+    }
+
+    return result;
+  }
+
   private sealed class ListProgress : IProgress<LzmaProgress>
   {
     public List<LzmaProgress> Items { get; } = [];
 
     public void Report(LzmaProgress value) => Items.Add(value);
+  }
+
+  // --- Регресс на BLOCKING-1 кросс-модельного ревью ALLOC-P3B ---
+  // Первый чанк folder'а НЕ обязан сбрасывать словарь: control 0xC0 (props + reset state,
+  // без reset dict) и copy 0x02 валидны по формату. Если переиспользованный декодер сохраняет
+  // словарь предыдущего folder'а (_totalWritten и байты), матч в таком чанке прочитает ЧУЖИЕ данные.
+  // До правки P3B такой поток отклонялся (свежий декодер, TotalWritten=0 → InvalidDistance).
+  // Требуется паритет holder-маршрута с маршрутом без holder и отсутствие Finished с чужими байтами.
+
+  /// <summary>Copy-чанк: control 0x01 (со сбросом словаря) или 0x02 (без сброса).</summary>
+  private static byte[] CopyChunk(byte[] payload, bool resetDict)
+  {
+    var chunk = new byte[3 + payload.Length];
+    chunk[0] = resetDict ? (byte)0x01 : (byte)0x02;
+    chunk[1] = (byte)((payload.Length - 1) >> 8);
+    chunk[2] = (byte)((payload.Length - 1) & 0xFF);
+    payload.CopyTo(chunk, 3);
+    return chunk;
+  }
+
+  /// <summary>LZMA-чанк control 0xC0: props + reset state, БЕЗ сброса словаря.</summary>
+  private static byte[] LzmaChunkNoDictReset(LzmaProperties props, byte[] payload, int unpackSize)
+  {
+    var data = new byte[6 + payload.Length + 1];
+    data[0] = 0xC0;
+    data[1] = (byte)((unpackSize - 1) >> 8);
+    data[2] = (byte)((unpackSize - 1) & 0xFF);
+    data[3] = (byte)((payload.Length - 1) >> 8);
+    data[4] = (byte)((payload.Length - 1) & 0xFF);
+    data[5] = props.ToByteOrThrow();
+    payload.CopyTo(data, 6);
+    data[^1] = 0x00; // end marker
+    return data;
+  }
+
+  private static byte[] Folder1FillsDictionary()
+  {
+    // Валидный folder: copy-чанк со сбросом словаря наполняет его байтами 'A'.
+    var payload = new byte[64];
+    Array.Fill(payload, (byte)'A');
+    return Concat(CopyChunk(payload, resetDict: true), [0x00]);
+  }
+
+  private static byte[] Folder2MatchOnlyNoDictReset()
+  {
+    Assert.True(LzmaProperties.TryCreate(3, 0, 2, out var props));
+    // Матч distance=1 без литералов: ссылается на последний байт словаря.
+    byte[] payload = LzmaTestSimpleMatchEncoder.Encode_MatchOnly_Distance1_MatchLen5_9(props, pos: 0, matchLen: 5);
+    return LzmaChunkNoDictReset(props, payload, unpackSize: 5);
+  }
+
+  private static (Lzma2DecodeResult Result, byte[] Output) DecodeFolder(byte[] packed, int dict, Lzma2DecoderHolder? holder)
+  {
+    using var output = new MemoryStream();
+    var result = Lzma2Decoder.DecodeStreamToStream(
+        new MemoryStream(packed), packed.Length, Props(dict), output, out _, holder);
+    return (result, output.ToArray());
+  }
+
+  [Fact]
+  public void Holder_SecondFolderFirstChunkNoDictReset_DoesNotLeakPreviousFolder()
+  {
+    const int dict = 1 << 20;
+    byte[] folder1 = Folder1FillsDictionary();
+    byte[] folder2 = Folder2MatchOnlyNoDictReset();
+
+    // Эталон: маршрут без holder (свежий декодер на folder) — прежнее поведение.
+    var baseline1 = DecodeFolder(folder1, dict, holder: null);
+    var baseline2 = DecodeFolder(folder2, dict, holder: null);
+    Assert.Equal(Lzma2DecodeResult.Finished, baseline1.Result);
+
+    var holder = new Lzma2DecoderHolder();
+    var withHolder1 = DecodeFolder(folder1, dict, holder);
+    var withHolder2 = DecodeFolder(folder2, dict, holder);
+
+    Assert.Equal(Lzma2DecodeResult.Finished, withHolder1.Result);
+    Assert.Equal(baseline1.Output, withHolder1.Output);
+
+    // Паритет с маршрутом без holder и никакого Finished с байтами folder 1.
+    Assert.Equal(baseline2.Result, withHolder2.Result);
+    Assert.Equal(baseline2.Output, withHolder2.Output);
+    Assert.NotEqual(Lzma2DecodeResult.Finished, withHolder2.Result);
+  }
+
+  [Fact]
+  public void Holder_SecondFolderFirstChunkCopyNoDictReset_DoesNotLeakPreviousFolder()
+  {
+    const int dict = 1 << 20;
+    byte[] folder1 = Folder1FillsDictionary();
+
+    // Folder 2 начинается copy-чанком БЕЗ сброса словаря, затем матч-чанк 0xC0.
+    Assert.True(LzmaProperties.TryCreate(3, 0, 2, out var props));
+    byte[] matchPayload = LzmaTestSimpleMatchEncoder.Encode_MatchOnly_Distance1_MatchLen5_9(props, pos: 0, matchLen: 5);
+    byte[] copyPayload = [(byte)'B', (byte)'B', (byte)'B'];
+    byte[] folder2 = Concat(
+        CopyChunk(copyPayload, resetDict: false),
+        LzmaChunkNoDictReset(props, matchPayload, unpackSize: 5));
+
+    var baseline2 = DecodeFolder(folder2, dict, holder: null);
+
+    var holder = new Lzma2DecoderHolder();
+    Assert.Equal(Lzma2DecodeResult.Finished, DecodeFolder(folder1, dict, holder).Result);
+    var withHolder2 = DecodeFolder(folder2, dict, holder);
+
+    Assert.Equal(baseline2.Result, withHolder2.Result);
+    Assert.Equal(baseline2.Output, withHolder2.Output);
+    // Вывод не должен содержать байты folder 1 ('A'), если поток отклонён или декодирован иначе.
+    if (withHolder2.Result == Lzma2DecodeResult.Finished)
+      Assert.DoesNotContain((byte)'A', withHolder2.Output);
   }
 }

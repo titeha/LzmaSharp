@@ -123,21 +123,25 @@ public sealed class Lzma2IncrementalDecoder
   internal int DictionarySize => _dictionarySize;
 
   /// <summary>
-  /// Сбрасывает всё состояние декодера перед началом нового folder'а одного архива, но СОХРАНЯЕТ
-  /// словарь (декодер <see cref="_lzma"/> и его размер) — чтобы переиспользовать уже выделенный
-  /// буфер словаря и не выделять новый byte[_dictionarySize] на каждый folder. В отличие от
-  /// <see cref="Reset"/>, который выбрасывает декодер вместе со словарём (и поэтому не
-  /// переиспользуется).
+  /// Сбрасывает состояние декодера перед началом нового folder'а одного архива, СОХРАНЯЯ экземпляр
+  /// <see cref="_lzma"/> и его буфер словаря (и размер) — чтобы не выделять новый
+  /// byte[_dictionarySize] на каждый folder. В отличие от <see cref="Reset"/>, который выбрасывает
+  /// декодер вместе со словарём. Внутреннее состояние сохранённого <see cref="_lzma"/> сбрасывается
+  /// логически (см. remarks), поэтому словарь предыдущего folder'а недоступен новому.
   /// </summary>
   /// <remarks>
   /// Сбрасывается всё, что сбрасывает <see cref="Reset"/>: headerFilled/headerExpected,
   /// copyRemaining, lzmaPack/UnpackRemaining, lastLzmaProps/hasLastLzmaProps, state,
-  /// isTerminal/terminalResult, totalRead/totalWritten, lastProgress. _lzma и _dictionarySize
-  /// НАМЕРЕННО остаются, чтобы словарь переиспользовался.
+  /// isTerminal/terminalResult, totalRead/totalWritten, lastProgress. Экземпляр _lzma и
+  /// _dictionarySize НАМЕРЕННО остаются, но _lzma?.Reset(clearDictionary: false) обнуляет
+  /// _totalWritten/_pos и состояние моделей: первый чанк folder'а не обязан сбрасывать словарь
+  /// (валидны control 0xC0 и copy 0x02), и без этого сброса матчи нового folder'а читали бы байты
+  /// предыдущего (BLOCKING-1 ревью ALLOC-P3B). Буфер при этом не обнуляется — обнуление выполняется
+  /// отдельным вызов Reset(clearDictionary: true) в ветке reset-dict чанка (0xE0..0xFF), а не
+  /// внутри SetProperties.
   /// Прогресс обновляется на <paramref name="progress"/>, потому что _progress захватывается в
   /// конструкторе, а у каждого folder'а свой folderProgress — иначе прогресс ушёл бы в объект
-  /// первого folder'а (изменение поведения). Словарь очищается сам при первом control-байте
-  /// reset-dict (0xE0) текущей folder'а через Reset(clearDictionary: true) внутри SetProperties.
+  /// первого folder'а (изменение поведения).
   /// </remarks>
   internal void ResetForNewFolder(IProgress<LzmaProgress>? progress)
   {
@@ -147,6 +151,13 @@ public sealed class Lzma2IncrementalDecoder
     _copyRemaining = 0;
 
     // _lzma и _dictionarySize НАМЕРЕННО не сбрасываем — словарь переиспользуется между folder'ами.
+    // Но внутреннее состояние сохранённого декодера ОБЯЗАНО быть сброшено логически: первый чанк
+    // folder'а не обязан сбрасывать словарь (валидны control 0xC0 и copy 0x02). Без этого сброса
+    // _totalWritten и байты предыдущего folder'а остались бы доступны матчам нового folder'а
+    // (fail-open на недоверенном архиве; BLOCKING-1 кросс-модельного ревью ALLOC-P3B).
+    // clearDictionary: false — буфер не освобождаем и не обнуляем (в этом смысл переиспользования);
+    // Reset обнуляет _totalWritten/_pos, поэтому старые байты недостижимы до перезаписи.
+    _lzma?.Reset(clearDictionary: false);
 
     _lzmaPackRemaining = 0;
     _lzmaUnpackRemaining = 0;

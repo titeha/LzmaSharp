@@ -275,7 +275,7 @@ public static class Lzma2Decoder
       Lzma2Properties properties,
       Stream output,
       out long bytesWritten,
-      Lzma2DecoderHolder holder,
+      Lzma2DecoderHolder? holder,
       IProgress<LzmaProgress>? progress = null,
       System.Threading.CancellationToken token = default)
   {

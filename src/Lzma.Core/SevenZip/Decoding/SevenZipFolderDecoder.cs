@@ -211,7 +211,7 @@ public static class SevenZipFolderDecoder
       SevenZipDecodeOptions options,
       System.IO.Stream output,
       out long bytesWritten,
-      Lzma2DecoderHolder holder,
+      Lzma2DecoderHolder? holder,
       IProgress<LzmaProgress>? progress = null,
       System.Threading.CancellationToken token = default)
   {
