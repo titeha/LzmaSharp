@@ -4,6 +4,21 @@ using System.IO;
 namespace Lzma.Core.Lzma2;
 
 /// <summary>
+/// Внутренний держатель переиспользуемого LZMA2-декодера для потокового маршрута извлечения
+/// (задача ALLOC-P3B). Словарь декодера выделяется один раз, когда размеры словаря folder'ов одного
+/// архива совпадают; при несовпадении держатель запоминает декодер с новым размером, чтобы
+/// следующие folder'ы с тем же размером тоже переиспользовались. Публичная API не меняет.
+/// </summary>
+internal sealed class Lzma2DecoderHolder
+{
+  private Lzma2IncrementalDecoder? _decoder;
+
+  public Lzma2IncrementalDecoder? Decoder => _decoder;
+
+  public void SetDecoder(Lzma2IncrementalDecoder decoder) => _decoder = decoder;
+}
+
+/// <summary>
 /// Высокоуровневые методы для декодирования целого потока LZMA2 в массив байт.
 /// </summary>
 /// <remarks>
@@ -240,8 +255,64 @@ public static class Lzma2Decoder
     if (!properties.TryGetDictionarySizeInt32(out int dictionarySize))
       return Lzma2DecodeResult.NotSupported;
 
-    var decoder = new Lzma2IncrementalDecoder(progress: progress, dictionarySize: dictionarySize);
+    // Публичный маршрут: свежий декодер без держателя — независимое декодирование одного потока.
+    return DecodeStreamToStreamCore(
+        new Lzma2IncrementalDecoder(progress: progress, dictionarySize: dictionarySize),
+        packedInput, packLength, output, out bytesWritten, token);
+  }
 
+  /// <summary>
+  /// Перегрузка потокового декода с держателем декодера (задача ALLOC-P3B). Если держатель передан
+  /// и его словарь того же размера, что разобран из properties — декодер переиспользуется
+  /// (<see cref="Lzma2IncrementalDecoder.ResetForNewFolder"/>) вместо выделения нового словаря;
+  /// иначе создаётся новый декодер, и держатель запоминает его, чтобы следующие folder'ы с тем же
+  /// размером тоже переиспользовались. Публичная сигнатура не меняется — вызовы без
+  /// держателя эквивалентны публичной перегрузке.
+  /// </summary>
+  internal static Lzma2DecodeResult DecodeStreamToStream(
+      Stream packedInput,
+      long packLength,
+      Lzma2Properties properties,
+      Stream output,
+      out long bytesWritten,
+      Lzma2DecoderHolder holder,
+      IProgress<LzmaProgress>? progress = null,
+      System.Threading.CancellationToken token = default)
+  {
+    ArgumentNullException.ThrowIfNull(packedInput);
+    ArgumentNullException.ThrowIfNull(output);
+    ArgumentOutOfRangeException.ThrowIfNegative(packLength);
+
+    bytesWritten = 0;
+
+    if (!properties.TryGetDictionarySizeInt32(out int dictionarySize))
+      return Lzma2DecodeResult.NotSupported;
+
+    // RES-003 уже проверен до входа (SevenZipFolderDecoder). Переиспользуем словарь только при
+    // совпадении размера: разный размер между folder'ами — новый декодер, держатель запоминает его.
+    Lzma2IncrementalDecoder decoder;
+    if (holder is { Decoder: { } reused } && reused.DictionarySize == dictionarySize)
+    {
+      reused.ResetForNewFolder(progress);
+      decoder = reused;
+    }
+    else
+    {
+      decoder = new Lzma2IncrementalDecoder(progress: progress, dictionarySize: dictionarySize);
+      holder?.SetDecoder(decoder);
+    }
+
+    return DecodeStreamToStreamCore(decoder, packedInput, packLength, output, out bytesWritten, token);
+  }
+
+  private static Lzma2DecodeResult DecodeStreamToStreamCore(
+      Lzma2IncrementalDecoder decoder,
+      Stream packedInput,
+      long packLength,
+      Stream output,
+      out long bytesWritten,
+      System.Threading.CancellationToken token = default)
+  {
     // Максимальный чанк LZMA2: заголовок(6) + payload(16-битный размер ≤ 65536) = 65542.
     byte[] chunkBuffer = ArrayPool<byte>.Shared.Rent(1 << 17);
     byte[] outBuffer = ArrayPool<byte>.Shared.Rent(_defaultOutputChunkSize);

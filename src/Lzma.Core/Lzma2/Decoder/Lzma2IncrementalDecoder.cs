@@ -31,7 +31,9 @@ public sealed class Lzma2IncrementalDecoder
   private long _totalRead;
   private long _totalWritten;
 
-  private readonly IProgress<LzmaProgress>? _progress;
+  // НЕ readonly — ResetForNewFolder переназначает его на прогресс нового folder'а (иначе прогресс
+  // folder-ов пошёл бы в объект первого folder'а из конструктора). См. ResetForNewFolder.
+  private IProgress<LzmaProgress>? _progress;
   private readonly int _dictionarySize;
   private LzmaProgress _lastProgress;
 
@@ -111,6 +113,56 @@ public sealed class Lzma2IncrementalDecoder
     _totalRead = 0;
     _totalWritten = 0;
     _lastProgress = default;
+  }
+
+  /// <summary>
+  /// Размер словаря текущего декодера (байт), разобран из свойства LZMA2. Возвращает размер уже
+  /// выделенного буфера словаря — используется для решения о переиспользовании декодером словаря
+  /// между folder'ами одного архива (размеры словаря folder-ов могут отличаться).
+  /// </summary>
+  internal int DictionarySize => _dictionarySize;
+
+  /// <summary>
+  /// Сбрасывает всё состояние декодера перед началом нового folder'а одного архива, но СОХРАНЯЕТ
+  /// словарь (декодер <see cref="_lzma"/> и его размер) — чтобы переиспользовать уже выделенный
+  /// буфер словаря и не выделять новый byte[_dictionarySize] на каждый folder. В отличие от
+  /// <see cref="Reset"/>, который выбрасывает декодер вместе со словарём (и поэтому не
+  /// переиспользуется).
+  /// </summary>
+  /// <remarks>
+  /// Сбрасывается всё, что сбрасывает <see cref="Reset"/>: headerFilled/headerExpected,
+  /// copyRemaining, lzmaPack/UnpackRemaining, lastLzmaProps/hasLastLzmaProps, state,
+  /// isTerminal/terminalResult, totalRead/totalWritten, lastProgress. _lzma и _dictionarySize
+  /// НАМЕРЕННО остаются, чтобы словарь переиспользовался.
+  /// Прогресс обновляется на <paramref name="progress"/>, потому что _progress захватывается в
+  /// конструкторе, а у каждого folder'а свой folderProgress — иначе прогресс ушёл бы в объект
+  /// первого folder'а (изменение поведения). Словарь очищается сам при первом control-байте
+  /// reset-dict (0xE0) текущей folder'а через Reset(clearDictionary: true) внутри SetProperties.
+  /// </remarks>
+  internal void ResetForNewFolder(IProgress<LzmaProgress>? progress)
+  {
+    _headerFilled = 0;
+    _headerExpected = -1;
+
+    _copyRemaining = 0;
+
+    // _lzma и _dictionarySize НАМЕРЕННО не сбрасываем — словарь переиспользуется между folder'ами.
+
+    _lzmaPackRemaining = 0;
+    _lzmaUnpackRemaining = 0;
+
+    _lastLzmaProps = default;
+    _hasLastLzmaProps = false;
+
+    _state = DecoderState.ReadingHeader;
+    _isTerminal = false;
+    _terminalResult = default;
+
+    _totalRead = 0;
+    _totalWritten = 0;
+    _lastProgress = default;
+
+    _progress = progress;
   }
 
   public Lzma2DecodeResult Decode(ReadOnlySpan<byte> input, Span<byte> output, out int bytesConsumed, out int bytesWritten)
@@ -219,7 +271,21 @@ public sealed class Lzma2IncrementalDecoder
             if (_lzma is null || header.ResetDictionary)
               try
               {
-                _lzma = new Lzma1.LzmaDecoder(props, _dictionarySize);
+                if (_lzma is null)
+                {
+                  _lzma = new Lzma1.LzmaDecoder(props, _dictionarySize);
+                }
+                else
+                {
+                  // Словарь уже выделен на предыдущем чанке — переиспользуем его, чтобы не
+                  // выделять новый byte[_dictionarySize] на каждый folder. SetProperties
+                  // настраивает pos-state/literal-таблицы под новые props (если они сменились),
+                  // а Reset(clearDictionary: true) полностью сбрасывает состояние декодера —
+                  // это эквивалентно свежему объекту с теми же props и размером словаря и
+                  // сохраняет обнуление буфера словаря (выходные байты не меняются).
+                  _lzma.SetProperties(props);
+                  _lzma.Reset(clearDictionary: true);
+                }
               }
               catch (ArgumentOutOfRangeException)
               {

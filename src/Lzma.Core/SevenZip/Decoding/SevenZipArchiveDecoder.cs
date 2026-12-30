@@ -1,5 +1,7 @@
 using Lzma.Core.Checksums;
 
+using Lzma.Core.Lzma2;
+
 namespace Lzma.Core.SevenZip;
 
 /// <summary>
@@ -1553,11 +1555,19 @@ public static partial class SevenZipArchiveDecoder
 
     SevenZipStreamsInfo? streamsInfo = header.StreamsInfo;
 
+    // Один держатель на весь архив — словарь LZMA2 folder'ов одного архива переиспользуется
+    // между folder'ами (задача ALLOC-P3B). Создаётся до лямбды, поэтому живёт дольше любого
+    // folder'а и захватывается в замыкании. При разном размере словаря между folder'ами —
+    // новый декодер, держатель запоминает его для следующих folder'ов того же размера.
+
+    var lzma2Holder = new Lzma2DecoderHolder();
+
     return ExtractHeaderToDirectory(header, options, destinationDirectory, overwrite,
         (folder, routing, folderProgress, tok) =>
         {
           SevenZipFolderDecodeResult r = SevenZipFolderDecoder.DecodeFolderStreamToStream(
-              streamsInfo!, archive, packedBaseOffset, folder, options, routing, out long w, folderProgress, tok);
+              streamsInfo!, archive, packedBaseOffset, folder, options, routing, out long w,
+              lzma2Holder, folderProgress, tok);
           return (r, w);
         },
         progress, token, currentFile, shouldExtract);
