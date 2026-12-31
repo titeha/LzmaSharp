@@ -43,6 +43,17 @@
 
 ## Части аудита (каждая — готовый пакет для выдачи)
 
+> **Пакеты вынесены в отдельные файлы 2026-12-31** (решение владельца «вынести пакеты, вы раздаёте»),
+> по конвенции проекта — выдавать одним файлом:
+> `.agent/reports/AUDIT15_A1_REVIEW_PACKET.md`, `AUDIT15_A2_REVIEW_PACKET.md`,
+> `AUDIT15_A3_REVIEW_PACKET.md`, `AUDIT15_A4_REVIEW_PACKET.md`, `AUDIT15_A5_REVIEW_PACKET.md`.
+> Ниже — краткая сводка; полные рамки, вопросы и формат отчёта в файлах пакетов.
+> Пересечение A1/A2 по `SevenZipArchiveDecoder.cs` разграничено в обоих пакетах.
+>
+> **CI проверен тимлидом 2026-12-31 через GitHub API на `c78f821`: 3 check run, все `success`,
+> включая `build-test (macos-latest)`; отменённых и упавших нет.** Условие аудитора про зелёный
+> macOS снято. Если аудит приведёт к правкам кода — CI перепроверить на новом финальном коммите.
+
 Общие рамки для всех частей:
 ```text
 Репозиторий: W:\Projects\Windows\LzmaSharp   Ветка: main   HEAD: 3f9b8e8
@@ -148,7 +159,8 @@ macOS-job зелёный на финальном коммите; релизны�
 ## Allowlist
 
 - Этот план; `.agent/reports/RELEASE_NOTES_core-1.5.0.md`; отчёты аудиторов
-  `.agent/reports/AUDIT15_A{1..5}_*.md`, `.agent/reports/AUDIT15_SYNTHESIS.md`.
+  `.agent/reports/AUDIT15_A{1..5}_*.md`, `.agent/reports/AUDIT15_SYNTHESIS.md`;
+  пакеты `.agent/reports/AUDIT15_A{1..5}_REVIEW_PACKET.md`.
 - Правки кода — **только** если аудит найдёт BLOCKING/MAJOR и владелец даст отдельное поручение
   (тогда отдельный план/ветка по микрошаговому протоколу).
 - Всё прочее — `BLOCKED`.
