@@ -1361,8 +1361,11 @@ public sealed class MainViewModel : ObservableObject
     catch (System.UnauthorizedAccessException) { return 0; }
   }
 
-  // Извлечение содержимого открытого архива в выбранную папку.
-  private async Task ExtractAllAsync()
+  // SEC-015: «Извлечь всё». Пикер папки (и потоковый ZIP-пикер с диалогом пароля внутри — все до
+  // RunOperationAsync) был вне границы команды. Оборачиваем core той же обёрткой, что и OpenAsync.
+  private async Task ExtractAllAsync() => await WithinCommandBoundaryAsync(ExtractAllCoreAsync);
+
+  private async Task ExtractAllCoreAsync()
   {
     // Открыт «большой» ZIP по пути — потоковая распаковка прямо из файла.
     if (_zipArchivePath is { } zipArchivePath)
@@ -1440,7 +1443,10 @@ public sealed class MainViewModel : ObservableObject
   // текущей папки (файл → точный путь, папка → всё поддерево); маршрутизация по режиму открытия
   // повторяет ExtractAllAsync. Для 7z solid-folder декодируется целиком, но на диск идут только
   // выбранные подпотоки (фильтр в ядре).
-  private async Task ExtractSelectedAsync()
+  // SEC-015: пикер папки и диалог пароля в ветвях до RunOperationAsync были вне границы.
+  private async Task ExtractSelectedAsync() => await WithinCommandBoundaryAsync(ExtractSelectedCoreAsync);
+
+  private async Task ExtractSelectedCoreAsync()
   {
     Func<string, bool>? predicate = BuildArchiveExtractPredicate();
     if (predicate is null)
@@ -1685,7 +1691,10 @@ public sealed class MainViewModel : ObservableObject
   }
 
   // Прямое потоковое извлечение архива с диска (без открытия/обзора) — для архивов > 2 ГиБ.
-  private async Task ExtractArchiveFileAsync()
+  // SEC-015: пикеры пути архива и папки (и диалог пароля до RunOperationAsync) были вне границы.
+  private async Task ExtractArchiveFileAsync() => await WithinCommandBoundaryAsync(ExtractArchiveFileCoreAsync);
+
+  private async Task ExtractArchiveFileCoreAsync()
   {
     string? archivePath = await _picker.PickArchivePathAsync();
 
@@ -1787,7 +1796,13 @@ public sealed class MainViewModel : ObservableObject
       => pickerSupportsRefs;
 
   // Общий путь создания: получить источник → выбрать путь → собрать ядром → записать на диск.
-  private async Task CreateFromSourceAsync(
+  // SEC-015: пикер источников и путь сохранения внутри были вне RunOperationAsync — обёртка той же
+  // границы. Вызывается из CreateFromFiles/CreateFromFolder (двойной обёртки нет: пикер здесь один).
+  private Task CreateFromSourceAsync(
+      Func<IProgress<ScanProgress>?, CancellationToken, Task<IReadOnlyList<PickedFile>?>> pickSources)
+      => WithinCommandBoundaryAsync(() => CreateFromSourceCoreAsync(pickSources));
+
+  private async Task CreateFromSourceCoreAsync(
       Func<IProgress<ScanProgress>?, CancellationToken, Task<IReadOnlyList<PickedFile>?>> pickSources)
   {
     if (_saveFilePicker is null)
@@ -1865,7 +1880,13 @@ public sealed class MainViewModel : ObservableObject
 
   // Потоковое создание: получить ССЫЛКИ на файлы (без чтения в память) → выбрать путь → собрать
   // архив ядром прямо в целевой файл потоком. Для файлов > 2 ГиБ (LZMA2).
-  private async Task CreateStreamingFromSourceAsync(
+  // SEC-015: пикер ссылок/папки, путь сохранения и диалог пароля внутри были вне RunOperationAsync —
+  // обёртка той же границы. Вызывается из CreateFromFiles/CreateFromFolder/CreateFromSelection.
+  private Task CreateStreamingFromSourceAsync(
+      Func<IProgress<ScanProgress>?, CancellationToken, Task<IReadOnlyList<PickedFileRef>?>> pickRefs)
+      => WithinCommandBoundaryAsync(() => CreateStreamingFromSourceCoreAsync(pickRefs));
+
+  private async Task CreateStreamingFromSourceCoreAsync(
       Func<IProgress<ScanProgress>?, CancellationToken, Task<IReadOnlyList<PickedFileRef>?>> pickRefs)
   {
     if (_saveFilePicker is null)
