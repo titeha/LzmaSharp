@@ -1008,7 +1008,12 @@ public sealed class MainViewModel : ObservableObject
     return ArchiveFormat.Unknown;
   }
 
-  private async Task OpenAsync()
+  // SEC-015: команда «Открыть…». Граница команды оборачивает весь core — включая выбор в пикере,
+  // который ДО этого был вне RunOpenAsync и мог ронять процесс исключением из пикера.
+  private async Task OpenAsync() => await WithinCommandBoundaryAsync(OpenCoreAsync);
+
+  // Выбор в пикере + открытие. Отмена (null из пикера) не ошибка — состояние не трогаем.
+  private async Task OpenCoreAsync()
   {
     // Объединённое открытие: одна кнопка «Открыть…» сама решает по размеру, читать в память или
     // открывать потоково. Пикеры без поддержки (фейки в тестах) идут прежним байтовым путём.
@@ -1224,7 +1229,12 @@ public sealed class MainViewModel : ObservableObject
   }
 
   // Обзор БОЛЬШОГО архива по пути: читаем только листинг (без распаковки и без загрузки в память).
-  private async Task OpenArchiveFileAsync()
+  // SEC-015: команда «Открыть большой архив…». Пикер пути был вне RunOpenAsync — оборачиваем core
+  // той же границей команды, что и OpenAsync.
+  private async Task OpenArchiveFileAsync() => await WithinCommandBoundaryAsync(OpenArchiveFileCoreAsync);
+
+  // Выбор пути в пикере + потоковое открытие. Отмена (null) не ошибка — состояние не трогаем.
+  private async Task OpenArchiveFileCoreAsync()
   {
     string? archivePath = await _picker.PickArchivePathAsync();
 
@@ -2245,6 +2255,29 @@ public sealed class MainViewModel : ObservableObject
       ProgressPercent = 0;
       ProgressText = null;
       ProgressEta = null;
+    }
+  }
+
+  // SEC-015: единая граница команды для участков ДО входа в RunOpenAsync/RunOperationAsync —
+  // пикеры, диалоги, проверка шифрования. Исключение из пикера/диалога не должно выходить из
+  // ICommand.Execute (иначе — завершение процесса, см. RunOperationAsync): ловим здесь и показываем
+  // тип ошибки через тот же UnexpectedFailureStatus, что и внутри обёрток — один механизм без дубля.
+  // Отмена (OperationCanceledException) ошибкой не считается. Состояние VM не остается «повисшим»:
+  // вызывающий (RunOpenAsync/RunOperationAsync или сам core) сам снимает флаги в finally.
+  private async Task WithinCommandBoundaryAsync(Func<Task> body)
+  {
+    try
+    {
+      await body();
+    }
+    catch (OperationCanceledException)
+    {
+      // Отмена пользователем — не непредвиденная ошибка; статус за отмену отвечает путь выше.
+    }
+    catch (Exception ex)
+    {
+      // Ошибка не глотается молча: тип виден в статусе и диагностике.
+      StatusMessage = UnexpectedFailureStatus(ex);
     }
   }
 
