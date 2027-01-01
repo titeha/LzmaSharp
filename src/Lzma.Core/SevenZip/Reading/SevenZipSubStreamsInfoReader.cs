@@ -300,38 +300,8 @@ public static class SevenZipSubStreamsInfoReader
           }
         }
 
-        // Аллоцируем CRC-матрицы для ВСЕХ unpack-stream'ов (включая те, чей CRC задан на уровне folder).
-        unpackCrcDefinedPerFolder = new bool[folderCount][];
-        unpackCrcPerFolder = new uint[folderCount][];
-
-        for (int f = 0; f < folderCount; f++)
-        {
-          ulong nU64 = numUnpackStreamsPerFolder[f];
-          if (nU64 > int.MaxValue)
-          {
-            subStreamsInfo = null;
-            bytesConsumed = 0;
-            return SevenZipSubStreamsInfoReadResult.NotSupported;
-          }
-
-          int streams = (int)nU64;
-          var def = new bool[streams];
-          var crc = new uint[streams];
-
-          bool hasFolderCrc = folderCrcDefined?[f] == true;
-
-          // 1 stream + CRC на уровне folder => seed из UnpackInfo (в SubStreamsInfo это НЕ кодируется).
-          if (streams == 1 && hasFolderCrc)
-          {
-            def[0] = true;
-            crc[0] = folderCrc![f];
-          }
-
-          unpackCrcDefinedPerFolder[f] = def;
-          unpackCrcPerFolder[f] = crc;
-        }
-
-        // Считаем количество "unknown CRC streams"
+        // Считаем количество "unknown CRC streams" до любой аллокации по недоверенному
+        // счётчику streams. См. примечание под проверкой доступного входа ниже.
         ulong numUnknownStreamsU64 = 0;
         for (int f = 0; f < folderCount; f++)
         {
@@ -361,6 +331,16 @@ public static class SevenZipSubStreamsInfoReader
 
         int numUnknownStreams = (int)numUnknownStreamsU64;
 
+        // Проверка доступного входа ДО аллокации bool[streams]/uint[streams].
+        // kCRC в SubStreamsInfo кодируется как: BYTE AllAreDefined; при AllAreDefined==0 —
+        // битовая карта определённости ceil(NumStreams/8) байт; затем UINT32 CRC по каждому
+        // определенному потоку. Свойство kCRC может идти до kSize, поэтому Size-проверка
+        // доступного входа здесь не срабатывает. Если доступных байт меньше нужного минимума,
+        // аллокация по недоверенному счётчику streams выделила бы гигабайты (bool[] + uint[])
+        // до того, как мы узнали бы, что входа не хватает.
+        // Возвращаем NeedMoreInput (а не InvalidData): reader работает и в потоковом маршруте,
+        // где src — частичный буфер, и на конце потока NeedMoreInput штатно становится
+        // терминальным отказом. Арифметика в long/ulong — без int-переполнения ((n+7)/8).
         if (offset >= src.Length)
         {
           subStreamsInfo = null;
@@ -379,14 +359,15 @@ public static class SevenZipSubStreamsInfoReader
         }
         else if (allAreDefined == 0)
         {
-          int definedBytes = (numUnknownStreams + 7) / 8;
-          if (src.Length - offset < definedBytes)
+          long definedBytesLong = ((long)numUnknownStreams + 7L) / 8L;
+          if (definedBytesLong > (long)(src.Length - offset))
           {
             subStreamsInfo = null;
             bytesConsumed = 0;
             return SevenZipSubStreamsInfoReadResult.NeedMoreInput;
           }
 
+          int definedBytes = (int)definedBytesLong;
           definedBits = src.Slice(offset, definedBytes);
 
           definedCount = 0;
@@ -413,6 +394,38 @@ public static class SevenZipSubStreamsInfoReader
           subStreamsInfo = null;
           bytesConsumed = 0;
           return SevenZipSubStreamsInfoReadResult.NeedMoreInput;
+        }
+
+        // Аллоцируем CRC-матрицы для ВСЕХ unpack-stream'ов (включая те, чей CRC задан на уровне folder)
+        // — только после того, как доступный вход проверен и его заведомо хватило бы на эту ветвь.
+        unpackCrcDefinedPerFolder = new bool[folderCount][];
+        unpackCrcPerFolder = new uint[folderCount][];
+
+        for (int f = 0; f < folderCount; f++)
+        {
+          ulong nU64 = numUnpackStreamsPerFolder[f];
+          if (nU64 > int.MaxValue)
+          {
+            subStreamsInfo = null;
+            bytesConsumed = 0;
+            return SevenZipSubStreamsInfoReadResult.NotSupported;
+          }
+
+          int streams = (int)nU64;
+          var def = new bool[streams];
+          var crc = new uint[streams];
+
+          bool hasFolderCrc = folderCrcDefined?[f] == true;
+
+          // 1 stream + CRC на уровне folder => seed из UnpackInfo (в SubStreamsInfo это НЕ кодируется).
+          if (streams == 1 && hasFolderCrc)
+          {
+            def[0] = true;
+            crc[0] = folderCrc![f];
+          }
+
+          unpackCrcDefinedPerFolder[f] = def;
+          unpackCrcPerFolder[f] = crc;
         }
 
         // Маппинг CRCs на "unknown streams" в порядке folder->stream.
