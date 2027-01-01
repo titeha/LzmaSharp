@@ -89,10 +89,10 @@ public sealed class SevenZipSubStreamsInfoReaderCrcAdmissionTests
     Assert.Equal(src.Length, consumed);
     Assert.NotNull(sub);
     Assert.Equal([2UL], sub!.NumUnpackStreamsPerFolder);
-    Assert.Equal([3UL, 7UL], sub.UnpackSizesPerFolder[0]);
-    Assert.Equal([true, true], sub.UnpackCrcDefinedPerFolder![0]);
-    Assert.Equal(0x44332211u, sub.UnpackCrcPerFolder[0][0]);
-    Assert.Equal(0x88776655u, sub.UnpackCrcPerFolder[0][1]);
+    Assert.Equal([3UL, 7UL], sub!.UnpackSizesPerFolder[0]);
+    Assert.Equal([true, true], sub!.UnpackCrcDefinedPerFolder![0]);
+    Assert.Equal(0x44332211u, sub!.UnpackCrcPerFolder![0][0]);
+    Assert.Equal(0x88776655u, sub!.UnpackCrcPerFolder![0][1]);
   }
 
   [Fact]
@@ -121,9 +121,9 @@ public sealed class SevenZipSubStreamsInfoReaderCrcAdmissionTests
     Assert.Equal(src.Length, consumed);
     Assert.NotNull(sub);
     Assert.Equal([true, false], sub!.UnpackCrcDefinedPerFolder![0]);
-    Assert.Equal(0xDDCCBBAAu, sub.UnpackCrcPerFolder[0][0]);
+    Assert.Equal(0xDDCCBBAAu, sub!.UnpackCrcPerFolder![0][0]);
     // stream 1 не определён — значение по умолчанию 0.
-    Assert.Equal(0u, sub.UnpackCrcPerFolder[0][1]);
+    Assert.Equal(0u, sub!.UnpackCrcPerFolder![0][1]);
   }
 
   [Fact]
@@ -151,9 +151,9 @@ public sealed class SevenZipSubStreamsInfoReaderCrcAdmissionTests
     Assert.Equal(src.Length, consumed);
     Assert.NotNull(sub);
     Assert.Equal([1UL], sub!.NumUnpackStreamsPerFolder);
-    Assert.Equal([10UL], sub.UnpackSizesPerFolder[0]);
-    Assert.Equal([true], sub.UnpackCrcDefinedPerFolder![0]);
-    Assert.Equal([folderCrc], sub.UnpackCrcPerFolder[0]);
+    Assert.Equal([10UL], sub!.UnpackSizesPerFolder[0]);
+    Assert.Equal([true], sub!.UnpackCrcDefinedPerFolder![0]);
+    Assert.Equal([folderCrc], sub!.UnpackCrcPerFolder![0]);
   }
 
   private static SevenZipUnpackInfo CreateSingleOutputUnpackInfo(
