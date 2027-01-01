@@ -318,14 +318,27 @@ public sealed class SevenZipNextHeaderReader
   /// <c>_growFloor</c>, поэтому при подаче данных кусками число переразбиений логарифмическое,
   /// а при подаче целиком выделяется ровно нужный размер.
   /// </summary>
+  /// <remarks>
+  /// Удвоение размера считается в <c>long</c> и ограничивается (clamp) целевым размером и
+  /// <c>int.MaxValue</c>: при <c>buffer.Length &gt;= 2^30</c> (1 GiB) удвоение в <c>int</c> переполняется
+  /// в отрицательное значение и рост превращался бы в линейный (копия всего буфера на каждый чанк,
+  /// O(n^2)). Инварианты: <c>required &lt;= newSize &lt;= target</c>; при <c>required &gt;= target</c>
+  /// выделяется ровно <c>target</c>.
+  /// </remarks>
   private static void EnsureCapacity(ref byte[] buffer, int required, int target)
   {
     if (buffer.Length >= required)
       return;
 
     int capped = Math.Min(required, target);
-    int doubled = buffer.Length == 0 ? 0 : buffer.Length * 2;
-    int newSize = Math.Min(target, Math.Max(Math.Max(capped, doubled), Math.Min(_growFloor, target)));
+    // Удвоение считаем в long: при buffer.Length >= 2^30 (1 GiB) оно переполняется в int и уходит
+    // в отрицательное, поэтому геометрический рост ломался и newSize падал до required (линейно,
+    // O(n^2)). Ограничиваем удвоение целевым размером и верхней границей int — рост остаётся
+    // geometric, отрицательного значения не возникает.
+    long doubled = buffer.Length == 0 ? 0L : (long)buffer.Length * 2L;
+    long boundedDoubled = Math.Min((long)target, Math.Min(doubled, int.MaxValue));
+    // boundedDoubled уже ограничен target и int.MaxValue, поэтому приведение к int безопасно.
+    int newSize = (int)Math.Min(target, Math.Max(Math.Max(capped, boundedDoubled), Math.Min(_growFloor, target)));
     if (newSize < required)
       newSize = Math.Min(target, required);
 
