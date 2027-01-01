@@ -5,6 +5,19 @@ namespace Lzma.Core.SevenZip;
 
 public static class SevenZipFilesInfoReader
 {
+  /// <summary>
+  /// Политический предел числа файлов в блоке FilesInfo при отсутствии per-file входных данных
+  /// (AUDIT15-B1).
+  ///
+  /// Когда в FilesInfo нет ни одного вектора, дающего оценку «байт на файл» (имена, kEmptyStream,
+  /// kCRC, времена, kWinAttributes), декларация <c>NumFiles</c> не подтверждена входными данными и
+  /// произвольно большое значение привело бы к аллокациям <c>new string[NumFiles]</c>/<c>bool[NumFiles]</c>
+  /// в декодере и плане извлечения. Лимит заведомо выше любого реалистичного архива (реальные 7z
+  /// редко превышают единицы миллионов файлов) и ниже вражеского диапазона <c>10^8..10^9</c>,
+  /// поэтому отбрасывает только необоснованно большие счётчики.
+  /// </summary>
+  internal const long MaxFileEntries = 33_554_432; // 2^25
+
   public static SevenZipFilesInfoReadResult TryRead(
     ReadOnlySpan<byte> src,
     out SevenZipFilesInfo filesInfo,
@@ -209,6 +222,16 @@ public static class SevenZipFilesInfoReader
       // Пропускаем данные свойства (в т.ч. kName, мы уже распарсили payload).
       offset += size;
     }
+
+    // AUDIT15-B1: если ни один per-file вектор не дал оценку «байт на файл» (имена/kEmptyStream/
+    // kCRC/времена/winAttrib), а число файлов значительно больше любого реалистичного архива —
+    // отказ до аллокации. Пустой payload у kEmptyFile/kAnti без kEmptyStream admission не даёт
+    // (см. TryParseEmptyStreamsSubVector), поэтому именно здесь ограничиваем дефектный путь.
+    bool hasPerFileAdmission = names is not null || emptyStreams is not null || crcDefined is not null
+      || mTimeDefined is not null || cTimeDefined is not null || aTimeDefined is not null
+      || winAttribDefined is not null;
+    if (!hasPerFileAdmission && fileCountInt > MaxFileEntries)
+      return SevenZipFilesInfoReadResult.NotSupported;
 
     if (emptyFileSeen && emptyFiles is null)
     {
