@@ -23,7 +23,10 @@ public partial class LimitWindow : Window
         : this()
     {
         _proposedLimitBytes = proposedLimitBytes;
-        PromptText.Text = $"Архив «{archiveName}» превышает действующий предел памяти при открытии в память.";
+        // A5 MAJOR-2: причина отказа NotSupported не всегда установлена. Утверждать «превышает
+        // предел» безусловно было бы ложью, когда причина — неподдерживаемая возможность формата.
+        PromptText.Text = $"Архив «{archiveName}» не открыт: возможно, превышен действующий предел памяти. "
+            + "Если причина в неподдерживаемой возможности формата, подъём предела не поможет.";
         LimitsText.Text = $"Поднять предел до: {ByteSizeFormat.Format(proposedLimitBytes)}";
     }
 

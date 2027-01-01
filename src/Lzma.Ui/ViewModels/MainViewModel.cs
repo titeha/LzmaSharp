@@ -1104,11 +1104,18 @@ public sealed class MainViewModel : ObservableObject
     string methodsWithoutPassword = await _archiveService.DescribeMethodsAsync(picked.Bytes, password: null);
     if (!PasswordMayHelp(methodsWithoutPassword))
     {
+      // A5 MAJOR-2: причина отказа NotSupported здесь по умолчанию не различается. Если диагностика
+      // уверенно называет неподдерживаемую возможность формата (напр. Deflate64), подъём предела её не
+      // откроет — диалог не показываем, чтобы не предлагать снятие защиты на ложном предлоге. При
+      // неопределённой причине диалог остаётся, но его текст больше не утверждает превышение предела
+      // безусловно (см. LimitWindow).
+      bool unsupportedCapability = ContainsUnsupportedCapability(methodsWithoutPassword);
+
       // UI3: шифрования не видно — пароль не поможет. Если доступен диалог явного подъёма предела,
       // спрашиваем согласие и при согласии повторяем открытие с поднятым пределом. Подъём — ЯВНЫЙ
       // выбор пользователя (решение владельца В2); молчаливый подъём не допускается.
       bool limitRaiseDeclined = false;
-      if (_limitPrompt is not null)
+      if (_limitPrompt is not null && !unsupportedCapability)
       {
         // Максимум задаваемого буферного предела: guard представимости int в ядре всё равно не
         // пропустит больше. Для предела распакованного объёма это тоже конечное значение (2 ГиБ−1),
@@ -1134,10 +1141,20 @@ public sealed class MainViewModel : ObservableObject
       }
 
       ApplyResult(picked.Name, result, entries);
-      StatusMessage = "Архив не открыт: превышен предел памяти in-memory открытия (заявленный объём "
-          + "folder'а или размер словаря кодека) либо используется неподдерживаемая возможность формата. "
-          + "Такой архив можно открыть в 7-Zip."
-          + (limitRaiseDeclined ? " Подъём предела отменён." : string.Empty);
+      if (!unsupportedCapability)
+      {
+        StatusMessage = "Архив не открыт: превышен предел памяти in-memory открытия (заявленный объём "
+            + "folder'а или размер словаря кодека) либо используется неподдерживаемая возможность формата. "
+            + "Такой архив можно открыть в 7-Zip."
+            + (limitRaiseDeclined ? " Подъём предела отменён." : string.Empty);
+      }
+      else
+      {
+        // A5 MAJOR-2: причина установлена — формат использует кодек, который не декодируется.
+        // Никакое повышение предела его не откроет, поэтому «предел памяти превышен» было бы ложно.
+        StatusMessage = "Архив не открыт: используется неподдерживаемая возможность формата "
+            + "(например, Deflate64). Такой архив можно открыть в 7-Zip.";
+      }
       await AppendDiagnosticsAsync(picked.Bytes, password: null);
       return;
     }
@@ -1298,6 +1315,14 @@ public sealed class MainViewModel : ObservableObject
     return methodsDescription.Contains("AES-256", StringComparison.Ordinal)
         || methodsDescription.Contains("ГОСТ", StringComparison.Ordinal);
   }
+
+  // A5 MAJOR-2: описание методов из SevenZipArchiveInspector называет кодеки из архива. Deflate64
+  // (ZIP-вариант Deflate) в 7z не декодируется вообще — ни подъём предела, ни пароль его не откроют.
+  // Это неподдерживаемая возможность формата, а не превышение предела памяти. Другие причины отказа
+  // так не определяются: для них диалог подъёма остаётся, но его текст больше не утверждает
+  // превышение предела безусловно (см. LimitWindow) — причина названа как возможная.
+  private static bool ContainsUnsupportedCapability(string methodsDescription)
+      => !string.IsNullOrEmpty(methodsDescription) && methodsDescription.Contains("Deflate64", StringComparison.Ordinal);
 
   // Дополняет сообщение об ошибке списком методов архива (что именно не поддержано).
   private async Task AppendDiagnosticsAsync(byte[] bytes, string? password)
