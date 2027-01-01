@@ -73,7 +73,11 @@ public static class SevenZipArchiveStreamReader
     long nextHeaderPos = SevenZipSignatureHeader.Size + (long)signature.NextHeaderOffset;
     int nextHeaderSize = (int)signature.NextHeaderSize;
 
-    if (nextHeaderPos < SevenZipSignatureHeader.Size || nextHeaderPos + nextHeaderSize > archive.Length)
+    // Сдерживание вычитанием, без переполнения long: сначала валидность позиции, затем размера.
+    if (nextHeaderPos < SevenZipSignatureHeader.Size || nextHeaderPos > archive.Length)
+      return SevenZipArchiveDecodeResult.InvalidData;
+
+    if (nextHeaderSize > archive.Length - nextHeaderPos)
       return SevenZipArchiveDecodeResult.InvalidData;
 
     byte[] nextHeader = new byte[nextHeaderSize];
