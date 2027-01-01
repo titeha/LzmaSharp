@@ -5,8 +5,8 @@
 **Основание:** `.agent/reports/AUDIT15_SYNTHESIS.md` (A6), решение владельца 2027-01-01:
 «План + пакеты, чинить всё» и «Всё в 1.5.0» (отдельный патч-релиз не выпускаем).
 **База:** `main` @ `29f2a4c`. **Целевой релиз:** `core/1.5.0` (после всех шагов и повторного ревью).
-**Текущий шаг:** R0 (план) — `done`; R1–R4 готовы к выдаче.
-**Следующее действие:** владелец раздаёт пакеты R1–R4 локальным моделям (можно параллельно —
+**Текущий шаг:** R0 — `done`; **R1 — `done`, MERGED в `main` (`fd26c71`)**; R2–R4 готовы к выдаче.
+**Следующее действие:** владелец раздаёт пакеты **R2–R4** локальным моделям (можно параллельно —
 разные файлы), затем R5–R6, затем документация и финализация.
 
 ---
@@ -31,8 +31,8 @@
 
 ## Шаги
 
-### R1 — B3: переполнение `long` в containment `ReadHeader` (самый дешёвый)
-Ветка: `fix/audit15-b3-nextheader-overflow`
+### R1 — B3: переполнение `long` в containment `ReadHeader` (самый дешёвый) — `done` 2027-01-01, MERGED
+Ветка: `fix/audit15-b3-nextheader-overflow` → merge в `main` коммитом **`fd26c71`** (коммит ветки `7818841`).
 Production (1): `src/Lzma.Core/SevenZip/Reading/SevenZipArchiveStreamReader.cs`
 Тест (1): новый файл в `tests/Lzma.Core.Tests/SevenZip/Reading/`.
 Правка: containment **вычитанием** — сначала `nextHeaderPos <= archive.Length`, затем
@@ -41,6 +41,14 @@ Production (1): `src/Lzma.Core/SevenZip/Reading/SevenZipArchiveStreamReader.cs`
 `long.MaxValue`, `NextHeaderSize = int.MaxValue` → `InvalidData`, дельта аллокаций мала.
 Проверка: build 0 ошибок; полный набор зелёный; новый тест RED→GREEN.
 Пакет: `.agent/tasks/AUDIT15_R1_PACKET.md`.
+
+> **Факт выполнения R1:** дифф +5/−1, ровно по предписанию; логика проверена тимлидом
+> (после первой проверки `32 ≤ pos ≤ Length`, вычитание безопасно; каст `NextHeaderSize`
+> защищён прежней проверкой `> int.MaxValue`). **RED подтверждён тимлидом независимо** —
+> временный возврат старой проверки дал `OutOfMemoryException` на враждебном кейсе; правка
+> восстановлена. GREEN: полный набор **2022/0/5** и на ветке, и на `main` после merge.
+> Дельта аллокаций при отказе — **136 байт**. Тимлид исправил опечатки в имени теста и комментарии.
+> Отчёт исполнителя: `.agent/reports/AUDIT15_R1_REPORT.md`.
 
 ### R2 — B2: kCRC-ветвь `SubStreamsInfo` выделяет до проверки входа
 Ветка: `fix/audit15-b2-substream-crc`
