@@ -5,21 +5,21 @@
 **Основание:** `.agent/reports/AUDIT15_SYNTHESIS.md` (A6), решение владельца 2027-01-01:
 «План + пакеты, чинить всё» и «Всё в 1.5.0» (отдельный патч-релиз не выпускаем).
 **База:** `main` @ `29f2a4c`. **Целевой релиз:** `core/1.5.0` (после всех шагов и повторного ревью).
-**Текущий шаг:** R0–R5 — `done`; **R6 — `done частично`** (2027-01-01). **Все 3 BLOCKING (B1/B2/B3),
-единственный новый MAJOR (M-A2-1) и MAJOR A5-2 (ложная причина в диалоге) закрыты**;
-**MAJOR A5-1 (SEC-015) закрыт частично** — команды открытия покрыты, extract/create и MainWindow
-остаются (R6b/R6c). Вмержено в `main`:
+**Текущий шаг:** R0–R5 — `done`; R6 — `done частично`; **R6b — `done`** (2027-01-02).
+**Все 3 BLOCKING (B1/B2/B3), единственный новый MAJOR (M-A2-1) и MAJOR A5-2 закрыты**;
+**MAJOR A5-1 (SEC-015): команды открытия и extract/create покрыты, остался R6c**
+(точки входа активации + `async void` MainWindow). Вмержено в `main`:
 R1 `fd26c71`, R2 `86e5044`, R3 `02d1e80`, R4 `b0536bb`, предупреждения `673cfc8`, R5 `5bec52f`,
-R6 `34d1615`.
-Полный набор ядра **2037/0/5**, UI **277/277**, сборка решения **0 ошибок / 67 предупреждений**
+R6 `34d1615`, R6b `8a56951`.
+Полный набор ядра **2037/0/5**, UI **288/288**, сборка решения **0 ошибок / 67 предупреждений**
 (базовый уровень).
-**Следующее действие:** **R6b** — пакет выдан (`.agent/tasks/AUDIT15_R6B_PACKET.md`), закрывает
-оставшиеся команды с пикерами до обёртки (extract/create); ветка
-`fix/audit15-sec015-remaining-commands` от свежего `main` (`34d1615` или новее).
-Затем **R6c** (`async void` MainWindow, требует дизайн-решения), **R7** (документация к факту),
-**R8** (границы M1/BZip2), **R9** (MINOR), **R10** (повторное независимое ревью исправлений BLOCKING,
-CI на финальном коммите, ноты, тег `core/1.5.0` **по команде владельца**).
-**MAJOR A5-1 не заявлять закрытым полностью до R6b/R6c.**
+**Следующее действие:** **R6c** — дизайн утверждён, пакет выдан
+(`.agent/tasks/AUDIT15_R6C_PACKET.md`): обёртка точек входа активации в VM + единый отчёт об ошибке
+для `async void`-обработчиков `MainWindow` и наблюдаемые `ShowDialog`. Ветка
+`fix/audit15-sec015-mainwindow` от свежего `main` (`8a56951` или новее).
+**После R6c MAJOR A5-1 закрыт полностью.** Затем **R7** (документация к факту), **R8** (границы
+M1/BZip2), **R9** (MINOR), **R10** (повторное независимое ревью исправлений BLOCKING, CI на финальном
+коммите, ноты, тег `core/1.5.0` **по команде владельца**).
 
 ---
 
@@ -189,7 +189,23 @@ Production (≤2): `src/Lzma.Ui/ViewModels/MainViewModel.cs`, при необх�
 > `MainWindow.axaml.cs` и **остальные команды с пикерами до обёртки** (extract/create). Тот же класс
 > дефекта. Вынесено в R6b/R6c ниже — **не заявлять MAJOR-1 закрытым полностью до них**.
 
-### R6b — SEC-015: остальные команды с пикерами до обёртки — `пакет выдан, ожидает исполнителя`
+### R6b — SEC-015: остальные команды с пикерами до обёртки — `done` 2027-01-02, MERGED (`8a56951`)
+
+> **Факт выполнения R6b (тимлид).** Исполнитель разделил на обёртку+core: `ExtractAllAsync`,
+> `ExtractSelectedAsync`, `ExtractArchiveFileAsync`, `CreateFromSourceAsync`,
+> `CreateStreamingFromSourceAsync` — переиспользован `WithinCommandBoundaryAsync` из R6.
+> Один production-файл (+33/−6), 11 новых тестов. Create обёрнут на уровне вызова (пикер один,
+> двойной обёртки нет) — корректно и минимально.
+> **Инвентаризация проверена тимлидом:** оставшиеся пикеры (`ExtractZipAsync` ~1590,
+> `ExtractZipStreamingAsync` ~1612) вызываются только из уже обёрнутых core-методов
+> (1373/1380/1712) → покрыты транзитивно.
+> **RED подтверждён независимо** (откат VM к `main` → падают тесты на исключение из пикера).
+> **GREEN:** UI **288/288**, ядро **2037/0/5**, сборка **0 ошибок / 67 предупреждений**.
+> **Отклонение от пакета:** исполнитель запушил ветку в `origin` (пакет запрещал push).
+> Не критично (ветка, не `main`), но отмечено.
+> **Осталось для полного закрытия MAJOR A5-1:** `ActivateItemAsync` / `ActivateTreeNodeAsync`
+> (публичные точки входа VM, не обёрнуты) и `async void`-обработчики `MainWindow` + необслуженные
+> `ShowDialog` — это R6c.
 Ветка: `fix/audit15-sec015-remaining-commands` (от свежего `main`).
 Production (1): `MainViewModel.cs`. Тест (1): новый файл в `tests/Lzma.Ui.Tests/`.
 Переиспользовать `WithinCommandBoundaryAsync` из R6 по тому же образцу. Инвентаризация проверена
@@ -198,10 +214,18 @@ Production (1): `MainViewModel.cs`. Тест (1): новый файл в `tests/
 Исполнитель обязан перепроверить и дополнить список.
 Пакет: `.agent/tasks/AUDIT15_R6B_PACKET.md`. Отчёт: `.agent/reports/AUDIT15_R6B_REPORT.md`.
 
-### R6c — SEC-015: `async void`-обработчики MainWindow — `требует дизайн-решения`
-`MainWindow.axaml.cs` (`OnItemDoubleTapped`, `OnCopyPathClick`, `OnArchiveInfoReady`) остаются вне
-границы. Нужен общий механизм отчёта между View и VM (помощник VM приватный) — **дизайн-решение
-утверждается тимлидом до кодинга**. Отдельная ветка, ≤2 production-файла. Пакет будет выдан после R6b.
+### R6c — SEC-015: `async void` MainWindow и точки входа активации — `дизайн утверждён, пакет выдан`
+Ветка: `fix/audit15-sec015-mainwindow` (от свежего `main`). Production (2): `MainWindow.axaml.cs`,
+`MainViewModel.cs`. Тест (1): новый файл в `tests/Lzma.Ui.Tests/`.
+**Фактические обработчики (проверено чтением, прежние имена в плане были ошибочны):**
+`OnOpenArchiveInfo`, `OnItemDoubleTapped`, `OnTreeNodeDoubleTapped`; плюс необслуженные
+`_ = window.ShowDialog(this)` в `ShowOperationDialog` и `ShowDialog` в `OnOpenAbout`.
+**Утверждённый дизайн:** (A) VM — обернуть `ActivateItemAsync`/`ActivateTreeNodeAsync` той же
+границей (и `BuildArchiveInfoAsync`, если это точка входа команды); (B) View — единый
+`internal ReportUiFailure(Exception)` на VM, переиспользующий `UnexpectedFailureStatus`,
+`try/catch` в трёх `async void`, отмена не ошибка, `ShowDialog` сделать наблюдаемыми.
+Пакет: `.agent/tasks/AUDIT15_R6C_PACKET.md`. Отчёт: `.agent/reports/AUDIT15_R6C_REPORT.md`.
+**MAJOR A5-1 закрывается полностью только после R6c.**
 Ветка: `fix/audit15-sec015-boundary`
 Production (≤2): `src/Lzma.Ui/ViewModels/MainViewModel.cs`, при необходимости
 `src/Lzma.Ui/MainWindow.axaml.cs`.
